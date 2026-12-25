@@ -1,5 +1,5 @@
 //! La rangée d'entrées : vignettes, commandes de lecture, ajout de fichiers.
-use crate::capture::CaptureDialog;
+use crate::capture::{CaptureDialog, Live};
 use crate::files::{Files, Kind};
 use crate::i18n::t;
 use crate::icons::{self, Icon};
@@ -40,8 +40,11 @@ pub fn show(
                     files.add(ui.ctx(), kind);
                 }
             }
-            if ui.button(t("Capture (carte, webcam)…", "Capture (card, webcam)…")).clicked() {
-                capture.open(ui.ctx(), None);
+            ui.separator();
+            for kind in Live::ALL {
+                if ui.button(format!("{}…", kind.label())).clicked() {
+                    capture.open(ui.ctx(), kind, None);
+                }
             }
             ui.separator();
             let scene = ui.button(t("Composition", "Scene"));
@@ -75,7 +78,13 @@ pub fn show(
                 let Some(info) = snap.inputs.iter().find(|i| i.id == item.id) else { continue };
                 match tile(ui, engine, n + 1, &item.name, info, snap, textures) {
                     Some(Action::Remove) => removed = Some(item.id),
-                    Some(Action::Replace) if info.live.is_some() => capture.open(ui.ctx(), Some(item.id)),
+                    Some(Action::Replace) if info.live.is_some() => {
+                        let kind = match &item.spec {
+                            SourceSpec::Capture(c) => Live::of(c.driver),
+                            _ => Live::Device,
+                        };
+                        capture.open(ui.ctx(), kind, Some(item.id));
+                    }
                     Some(Action::Replace) => files.replace(ui.ctx(), item.id),
                     Some(Action::Tune) => {
                         engine.send(Command::Preview(Some(item.id)));
