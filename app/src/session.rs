@@ -28,6 +28,9 @@ impl Session {
 
     pub fn remove(&mut self, engine: &Engine, id: InputId) {
         self.items.retain(|i| i.id != id);
+        let mut transition = self.transition;
+        transition.stinger.take_if(|s| *s == id);
+        self.set_transition(engine, transition);
         engine.send(Command::Remove(id));
     }
 

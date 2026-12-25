@@ -1,5 +1,13 @@
 # Journal des versions
 
+## 0.2.1
+
+Les transitions.
+
+- Volet et poussée dans les quatre sens, zoom, en plus du fondu
+- Stinger : une vidéo avec alpha jouée par-dessus, la coupe cachée au moment choisi
+- Le stinger se rembobine tout seul ; s'il est illisible, le changement se fait quand même
+
 ## 0.2.0
 
 Un vrai mélangeur.

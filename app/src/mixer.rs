@@ -4,7 +4,7 @@ use crate::session::Session;
 use crate::textures::Textures;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
-use rl_engine::{Command, Engine, InputId, Snapshot};
+use rl_engine::{Command, Direction, Engine, InputId, MediaKind, Snapshot, TransitionConfig, TransitionKind};
 
 const COLUMN: f32 = 132.0;
 const TITLE: f32 = 24.0;
@@ -58,16 +58,16 @@ impl Mixer {
             engine.send(Command::Cut);
         }
         let running = snap.transition.is_some();
-        let auto = big(t("FONDU", "FADE")).fill(if running { theme::LIVE } else { theme::CARD });
+        let auto = big(&kind_name(session.transition.kind).to_uppercase()).fill(if running {
+            theme::LIVE
+        } else {
+            theme::CARD
+        });
         if ui.add(auto).on_hover_text(t("Entrée", "Enter")).clicked() {
             engine.send(Command::Auto);
         }
         let mut config = session.transition;
-        ui.add_sized(
-            vec2(full.x, 22.0),
-            egui::DragValue::new(&mut config.duration_ms).range(40..=10_000).speed(10).suffix(" ms"),
-        )
-        .on_hover_text(t("Durée de la transition", "Transition duration"));
+        transition_options(ui, session, snap, &mut config);
         session.set_transition(engine, config);
         self.t_bar(ui, engine, snap);
         let (on, level) = snap.black;
@@ -86,7 +86,9 @@ impl Mixer {
             egui::WidgetInfo::slider(true, self.bar as f64, t("Barre de transition", "Transition bar"))
         });
         let track = rect.shrink2(vec2(rect.width() / 2.0 - 3.0, 10.0));
-        if r.dragged() && !self.finished {
+        // `drag_stopped` compris : la dernière position compte, même si le geste
+        // s'est terminé entre deux images.
+        if (r.dragged() || r.drag_stopped()) && !self.finished {
             // De haut en bas, comme sur un pupitre.
             let y = r.interact_pointer_pos().map_or(track.top(), |p| p.y);
             let value = ((y - track.top()) / track.height()).clamp(0.0, 1.0);
@@ -102,7 +104,7 @@ impl Mixer {
             }
             self.finished = false;
         }
-        let shown = if self.finished { 1.0 } else { snap.transition.unwrap_or(0.0) };
+        let shown = if r.dragged() { self.bar } else { snap.transition.unwrap_or(0.0) };
         let p = ui.painter();
         p.rect_filled(track, 3, theme::CARD);
         let y = track.top() + track.height() * shown;
@@ -112,6 +114,101 @@ impl Mixer {
         p.rect_filled(handle, 4, fill);
         p.line_segment([handle.left_center(), handle.right_center()], Stroke::new(1.0, theme::BG));
     }
+}
+
+const KINDS: [TransitionKind; 5] = [
+    TransitionKind::Fade,
+    TransitionKind::Wipe,
+    TransitionKind::Push,
+    TransitionKind::Zoom,
+    TransitionKind::Stinger,
+];
+
+fn kind_name(kind: TransitionKind) -> &'static str {
+    match kind {
+        TransitionKind::Fade => t("Fondu", "Fade"),
+        TransitionKind::Wipe => t("Volet", "Wipe"),
+        TransitionKind::Push => t("Poussée", "Push"),
+        TransitionKind::Zoom => "Zoom",
+        TransitionKind::Stinger => "Stinger",
+    }
+}
+
+/// Choix de la transition ; n'affiche que ce qui sert à celle choisie.
+fn transition_options(ui: &mut egui::Ui, session: &Session, snap: &Snapshot, config: &mut TransitionConfig) {
+    let width = ui.available_width();
+    egui::ComboBox::from_id_salt("transition").width(width).selected_text(kind_name(config.kind)).show_ui(
+        ui,
+        |ui| {
+            for k in KINDS {
+                ui.selectable_value(&mut config.kind, k, kind_name(k));
+            }
+        },
+    );
+    if matches!(config.kind, TransitionKind::Wipe | TransitionKind::Push) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let size = vec2((width - 12.0) / 4.0, 22.0);
+            for (d, label) in [
+                (Direction::Left, t("Vers la gauche", "To the left")),
+                (Direction::Right, t("Vers la droite", "To the right")),
+                (Direction::Up, t("Vers le haut", "Upwards")),
+                (Direction::Down, t("Vers le bas", "Downwards")),
+            ] {
+                if arrow(ui, size, d, config.direction == d, label) {
+                    config.direction = d;
+                }
+            }
+        });
+    }
+    let time = |value| egui::DragValue::new(value).range(0..=10_000).speed(10).suffix(" ms");
+    if config.kind != TransitionKind::Stinger {
+        ui.add_sized(vec2(width, 22.0), time(&mut config.duration_ms).range(40..=10_000))
+            .on_hover_text(t("Durée de la transition", "Transition duration"));
+        return;
+    }
+    let videos = session.items.iter().filter(|i| {
+        let media = snap.inputs.iter().find(|s| s.id == i.id).and_then(|s| s.media.as_ref());
+        media.and_then(|m| m.info.as_ref()).is_some_and(|i| i.kind == MediaKind::Video)
+    });
+    let chosen = session.items.iter().find(|i| Some(i.id) == config.stinger);
+    egui::ComboBox::from_id_salt("stinger")
+        .width(width)
+        .truncate()
+        .selected_text(chosen.map_or(t("Vidéo…", "Video…"), |i| i.name.as_str()))
+        .show_ui(ui, |ui| {
+            let mut any = false;
+            for v in videos {
+                any = true;
+                ui.selectable_value(&mut config.stinger, Some(v.id), &v.name);
+            }
+            if !any {
+                ui.label(t("Ajoute d'abord une vidéo avec alpha", "Add a video with alpha first"));
+            }
+        });
+    ui.add_sized(vec2(width, 22.0), time(&mut config.stinger_cut_ms).prefix(t("Coupe ", "Cut ")))
+        .on_hover_text(t(
+            "Moment où l'image change sous la vidéo : quand elle recouvre tout l'écran",
+            "When the picture changes under the video: once it covers the whole screen",
+        ));
+}
+
+fn arrow(ui: &mut egui::Ui, size: egui::Vec2, d: Direction, on: bool, label: &str) -> bool {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
+    let fill = if r.hovered() { theme::CARD_HOVER } else { theme::CARD };
+    ui.painter().rect_filled(rect, 4, fill);
+    let v = match d {
+        Direction::Left => vec2(-1.0, 0.0),
+        Direction::Right => vec2(1.0, 0.0),
+        Direction::Up => vec2(0.0, -1.0),
+        Direction::Down => vec2(0.0, 1.0),
+    } * 5.0;
+    let (c, side) = (rect.center(), v.rot90());
+    let color = if on { theme::ACCENT } else { theme::MUTED };
+    let points = vec![c + v, c - v * 0.6 + side, c - v * 0.6 - side];
+    ui.painter().add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    r.on_hover_text(label).clicked()
 }
 
 /// Un écran avec son titre ; rend le rectangle de l'image.
