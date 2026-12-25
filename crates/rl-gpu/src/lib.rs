@@ -1,0 +1,10 @@
+//! Compositeur GPU : conversion YUV → RVB, mise à l'échelle et empilement des
+//! calques, le tout sur la carte graphique.
+
+mod compositor;
+mod headless;
+mod source;
+
+pub use compositor::{Compositor, Draw, Fill, Rect, Target, fit};
+pub use headless::{headless_device, read_rgba};
+pub use source::{Matrix, PixelLayout, Plane, SourceTexture, VideoImage};

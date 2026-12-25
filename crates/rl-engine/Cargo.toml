@@ -1,0 +1,11 @@
+[package]
+name = "rl-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rl-core.workspace = true
+rl-gpu.workspace = true
+wgpu.workspace = true
+crossbeam-channel.workspace = true
+log.workspace = true

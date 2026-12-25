@@ -1,0 +1,9 @@
+[package]
+name = "rl-gpu"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true

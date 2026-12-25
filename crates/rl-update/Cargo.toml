@@ -1,0 +1,18 @@
+[package]
+name = "rl-update"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+ureq = { version = "3", features = ["platform-verifier"] }
+sha2 = "0.10"
+semver = "1"
+zip = { version = "8", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = "1"
+
+[dev-dependencies]
+tempfile = "3"

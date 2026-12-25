@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+rl-core = { path = "crates/rl-core" }
+rl-gpu = { path = "crates/rl-gpu" }
+rl-engine = { path = "crates/rl-engine" }
+rl-update = { path = "crates/rl-update" }
+wgpu = "30"
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "clipboard", "links", "x11", "wayland", "persistence", "accesskit"] }
+bytemuck = { version = "1", features = ["derive"] }
+crossbeam-channel = "0.5"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+pollster = "1"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
