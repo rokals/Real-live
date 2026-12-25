@@ -2,15 +2,20 @@
 use crate::i18n::t;
 use crate::icons::{self, Icon};
 use crate::session::Session;
+use crate::textures::Textures;
 use crate::theme;
 use eframe::egui::{self, CursorIcon, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
-use rl_engine::{Command, Engine, InputConfig, InputId, Layer, Placement, Snapshot};
+use rl_engine::{
+    Adjust, Command, Engine, InputConfig, InputId, Key, KeyMode, Layer, Placement, Snapshot, SourceSpec,
+};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Tab {
     #[default]
     Picture,
     Layers,
+    Key,
+    Color,
 }
 
 #[derive(Default)]
@@ -20,6 +25,11 @@ pub struct Inspector {
     /// Calque choisi dans la liste.
     layer: usize,
     grab: Option<Grab>,
+    /// Entrée montrée brute, le temps de choisir la couleur de son fond.
+    pipette: Option<InputId>,
+    /// Faux le temps du clic qui vient de l'activer.
+    armed: bool,
+    cancel: bool,
 }
 
 /// Geste en cours dans l'aperçu.
@@ -37,7 +47,7 @@ impl Inspector {
 
     pub fn open(&mut self, id: InputId) {
         if self.selected != Some(id) {
-            *self = Self { selected: Some(id), tab: self.tab, ..Default::default() };
+            *self = Self { selected: Some(id), tab: self.tab, pipette: self.pipette, ..Default::default() };
         }
     }
 
@@ -64,14 +74,27 @@ impl Inspector {
             }
         });
         ui.horizontal(|ui| {
-            for (tab, label) in [(Tab::Picture, "Image"), (Tab::Layers, t("Calques", "Layers"))] {
+            for (tab, label) in [
+                (Tab::Picture, "Image"),
+                (Tab::Layers, t("Calques", "Layers")),
+                (Tab::Key, t("Fond vert", "Key")),
+                (Tab::Color, t("Couleurs", "Colors")),
+            ] {
                 ui.selectable_value(&mut self.tab, tab, label);
             }
         });
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.tab {
+            Tab::Picture if session.items[index].spec == SourceSpec::Scene => {
+                ui.colored_label(
+                    theme::MUTED,
+                    t("Une composition n'a que des calques.", "A scene only has layers."),
+                );
+            }
             Tab::Picture => placement_editor(ui, &mut config.placement),
             Tab::Layers => self.layers(ui, session, id, &mut config),
+            Tab::Key => self.key_editor(ui, engine, snap, id, &mut config.key),
+            Tab::Color => adjust_editor(ui, &mut config.adjust),
         });
         if snap.preview != Some(id) {
             ui.separator();
@@ -80,6 +103,124 @@ impl Inspector {
             }
         }
         session.configure(engine, id, config);
+    }
+
+    fn key_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        engine: &Engine,
+        snap: &Snapshot,
+        id: InputId,
+        key: &mut Key,
+    ) {
+        ui.horizontal(|ui| {
+            for (mode, label) in [
+                (KeyMode::Off, t("Non", "Off")),
+                (KeyMode::Chroma, t("Couleur", "Color")),
+                (KeyMode::Luma, t("Noir", "Black")),
+            ] {
+                ui.selectable_value(&mut key.mode, mode, label);
+            }
+        });
+        let hint = match key.mode {
+            KeyMode::Off => {
+                t("Rend une partie de l'image transparente.", "Makes part of the picture transparent.")
+            }
+            KeyMode::Chroma => t("Retire un fond vert ou bleu.", "Removes a green or blue background."),
+            KeyMode::Luma => t(
+                "Retire les parties sombres, pour un logo sur noir.",
+                "Removes dark parts, for a logo on black.",
+            ),
+        };
+        ui.colored_label(theme::MUTED, hint);
+        if key.mode == KeyMode::Off {
+            return;
+        }
+        ui.add_space(4.0);
+        if key.mode == KeyMode::Chroma {
+            ui.horizontal(|ui| {
+                ui.color_edit_button_srgb(&mut key.color);
+                for (label, color) in [(t("Vert", "Green"), [0, 177, 64]), (t("Bleu", "Blue"), [0, 71, 187])]
+                {
+                    if ui.button(label).clicked() {
+                        key.color = color;
+                    }
+                }
+                let on_air = snap.inputs.iter().any(|i| i.id == id && i.on_air);
+                let active = self.pipette.is_some();
+                let button = egui::Button::selectable(active, t("Pipette", "Pick"));
+                let r = ui
+                    .add_enabled(!on_air, button)
+                    .on_hover_text(t(
+                        "Clique ensuite sur le fond dans l'aperçu",
+                        "Then click the background in the preview",
+                    ))
+                    .on_disabled_hover_text(t(
+                        "Pas à l'antenne : l'image y passerait brute un instant",
+                        "Not while on air: the raw picture would show for a moment",
+                    ));
+                if r.clicked() {
+                    self.armed = false;
+                    if active {
+                        self.cancel = true;
+                    } else {
+                        // Image brute, sans calques, pour viser juste.
+                        self.pipette = Some(id);
+                        engine.send(Command::Preview(Some(id)));
+                        engine.send(Command::Configure(id, Box::default()));
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
+        percent(ui, t("Seuil", "Threshold"), &mut key.tolerance, 0.0..=0.6);
+        percent(ui, t("Douceur", "Softness"), &mut key.softness, 0.0..=0.5);
+        if key.mode == KeyMode::Chroma {
+            percent(ui, t("Reflets", "Spill"), &mut key.spill, 0.0..=1.0);
+        }
+        ui.add_space(6.0);
+        if ui.button(t("Réglages d'usine", "Defaults")).clicked() {
+            *key = Key { mode: key.mode, color: key.color, ..Default::default() };
+        }
+    }
+
+    /// Clic dans l'aperçu pendant que la pipette est active. Vrai si elle l'est.
+    fn pick(
+        &mut self,
+        ui: &egui::Ui,
+        screen: Rect,
+        engine: &Engine,
+        session: &mut Session,
+        snap: &Snapshot,
+        textures: &Textures,
+    ) -> bool {
+        let Some(id) = self.pipette else { return false };
+        let on_air = snap.inputs.iter().any(|i| i.id == id && i.on_air);
+        let armed = std::mem::replace(&mut self.armed, true);
+        let elsewhere = ui.input(|i| {
+            i.key_pressed(egui::Key::Escape)
+                || i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !screen.contains(p))
+        }) && armed;
+        // Quitter l'onglet, l'entrée ou passer à l'antenne annule l'essai.
+        let cancel = std::mem::take(&mut self.cancel);
+        if self.selected != Some(id) || self.tab != Tab::Key || on_air || elsewhere || cancel {
+            self.pipette = None;
+            session.restore(engine, id);
+            return true;
+        }
+        let r = ui.interact(screen, ui.scope_id().with("pipette"), Sense::click());
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
+        if let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked()) {
+            let color = textures.sample(&snap.preview_target, (p - screen.min) / screen.size());
+            if let Some(item) = session.items.iter_mut().find(|i| i.id == id) {
+                item.config.key.color = color;
+            }
+            self.pipette = None;
+            session.restore(engine, id);
+        }
+        true
     }
 
     fn layers(&mut self, ui: &mut egui::Ui, session: &Session, id: InputId, config: &mut InputConfig) {
@@ -166,16 +307,22 @@ impl Inspector {
         engine: &Engine,
         session: &mut Session,
         snap: &Snapshot,
+        textures: &Textures,
     ) {
+        if self.pick(ui, screen, engine, session, snap, textures) {
+            return;
+        }
         let Some(id) = self.selected.filter(|id| snap.preview == Some(*id)) else { return };
         let Some(item) = session.items.iter().find(|i| i.id == id) else { return };
         let mut config = item.config.clone();
         let source = match self.tab {
-            Tab::Picture => id,
+            // Une composition n'a pas d'image propre à déplacer.
+            Tab::Picture if item.spec != SourceSpec::Scene => id,
             Tab::Layers => match config.layers.get(self.layer) {
                 Some(l) => l.source,
                 None => return,
             },
+            _ => return,
         };
         let placement = match self.tab {
             Tab::Layers => &mut config.layers[self.layer].placement,
@@ -324,4 +471,22 @@ fn preset(ui: &mut egui::Ui, label: &str, center: Pos2, scale: f32) -> bool {
     let color = if r.hovered() { theme::ACCENT } else { theme::MUTED };
     p.rect_filled(Rect::from_center_size(at, screen.size() * scale).shrink(0.5), 1, color);
     r.on_hover_text(label).clicked()
+}
+
+fn adjust_editor(ui: &mut egui::Ui, a: &mut Adjust) {
+    percent(ui, t("Lumière", "Brightness"), &mut a.brightness, -0.5..=0.5);
+    percent(ui, t("Contraste", "Contrast"), &mut a.contrast, 0.0..=2.0);
+    percent(ui, t("Saturation", "Saturation"), &mut a.saturation, 0.0..=2.0);
+    percent(ui, "Gamma", &mut a.gamma, 0.3..=3.0);
+    // La teinte est en degrés ; 100 % = un demi-tour.
+    let mut hue = a.hue / 180.0;
+    percent(ui, t("Teinte", "Hue"), &mut hue, -1.0..=1.0);
+    // Sans vrai changement, ne pas réécrire : l'arrondi suffirait à tout renvoyer.
+    if (hue * 180.0 - a.hue).abs() > 0.01 {
+        a.hue = hue * 180.0;
+    }
+    ui.add_space(6.0);
+    if ui.button(t("Tout remettre à zéro", "Reset all")).clicked() {
+        *a = Adjust::default();
+    }
 }

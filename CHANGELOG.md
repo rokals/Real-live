@@ -1,5 +1,15 @@
 # Journal des versions
 
+## 0.2.4
+
+Fond vert et couleurs.
+
+- Chroma key avec pipette : un clic sur le fond dans l'aperçu suffit
+- Seuil, douceur des bords et suppression des reflets verts sur le sujet
+- Luma key pour les logos et effets sur fond noir
+- Lumière, contraste, saturation, gamma et teinte pour chaque entrée
+- Valable partout : programme, calques et incrustations
+
 ## 0.2.3
 
 Incrustations.

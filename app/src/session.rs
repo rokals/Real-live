@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 pub struct Item {
     pub id: InputId,
+    pub spec: SourceSpec,
     pub name: String,
     pub config: InputConfig,
 }
@@ -22,7 +23,7 @@ pub struct Session {
 impl Session {
     pub fn add(&mut self, engine: &Engine, spec: SourceSpec) -> InputId {
         let id = engine.add(spec.clone());
-        self.items.push(Item { id, name: default_name(&spec), config: InputConfig::default() });
+        self.items.push(Item { id, name: default_name(&spec), spec, config: InputConfig::default() });
         id
     }
 
@@ -39,6 +40,13 @@ impl Session {
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id && i.config != config) {
             item.config = config.clone();
             engine.send(Command::Configure(id, Box::new(config)));
+        }
+    }
+
+    /// Renvoie au moteur les réglages mémorisés, après un essai temporaire.
+    pub fn restore(&self, engine: &Engine, id: InputId) {
+        if let Some(item) = self.items.iter().find(|i| i.id == id) {
+            engine.send(Command::Configure(id, Box::new(item.config.clone())));
         }
     }
 

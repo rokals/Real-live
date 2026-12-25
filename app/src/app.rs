@@ -174,7 +174,7 @@ impl eframe::App for App {
         let frame = egui::Frame::new().fill(theme::BG).inner_margin(12.0);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             let preview = self.mixer.show(ui, &self.engine, &mut self.session, &snap, &mut self.textures);
-            self.inspector.handles(ui, preview, &self.engine, &mut self.session, &snap);
+            self.inspector.handles(ui, preview, &self.engine, &mut self.session, &snap, &self.textures);
         });
         self.panel.record(&snap);
         self.panel.show(&ctx, &self.engine, &snap, &mut self.settings);
