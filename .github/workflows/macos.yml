@@ -1,0 +1,23 @@
+name: macOS
+
+# Pas encore livré : on s'assure seulement que le code reste portable. À part,
+# car ces machines se font attendre et retarderaient les releases.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install ffmpeg pkgconf
+      - run: cargo test --workspace

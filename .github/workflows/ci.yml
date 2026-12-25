@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: release-${{ github.ref }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -94,15 +94,6 @@ jobs:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
           if-no-files-found: error
-
-  # Pas encore livré : on s'assure seulement que le code reste portable.
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: Swatinem/rust-cache@v2
-      - run: brew install ffmpeg pkgconf
-      - run: cargo test --workspace
 
   lint:
     runs-on: ubuntu-latest
