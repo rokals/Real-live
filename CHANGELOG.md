@@ -1,5 +1,15 @@
 # Journal des versions
 
+## 0.2.2
+
+Calques et PiP.
+
+- Panneau de réglage d'une entrée (bouton en haut à droite de sa vignette) : nom, position, taille, opacité, recadrage, cadre, coins arrondis
+- Calques : pose d'autres entrées par-dessus, dans l'ordre voulu, chacune affichable d'un clic
+- Déplacement et redimensionnement à la souris directement dans l'aperçu, avec aimantation au centre
+- Positions toutes faites : plein écran, moitiés, coins
+- Nouvelle entrée « Composition » : un fond noir pour assembler des calques
+
 ## 0.2.1
 
 Les transitions.

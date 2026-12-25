@@ -1,5 +1,6 @@
 use crate::i18n::t;
 use crate::inputs::Inputs;
+use crate::inspector::Inspector;
 use crate::mixer::Mixer;
 use crate::session::Session;
 use crate::settings::{Panel, Settings};
@@ -14,6 +15,7 @@ pub struct App {
     session: Session,
     mixer: Mixer,
     inputs: Inputs,
+    inspector: Inspector,
     settings: Settings,
     panel: Panel,
     updater: Updater,
@@ -57,6 +59,7 @@ impl App {
             session,
             mixer: Mixer::default(),
             inputs: Inputs::default(),
+            inspector: Inspector::default(),
             settings,
             panel: Panel::new(format!("{} · {:?}", info.name, info.backend)),
             updater: Updater::new(&cc.egui_ctx),
@@ -148,11 +151,25 @@ impl eframe::App for App {
         });
         egui::Panel::bottom("inputs").exact_size(212.0).show(ui, |ui| {
             ui.add_space(6.0);
-            self.inputs.show(ui, &self.engine, &mut self.session, &snap, &mut self.textures);
+            self.inputs.show(
+                ui,
+                &self.engine,
+                &mut self.session,
+                &snap,
+                &mut self.inspector,
+                &mut self.textures,
+            );
         });
+        if self.inspector.is_open() {
+            egui::Panel::right("inspector").resizable(false).exact_size(310.0).show(ui, |ui| {
+                ui.add_space(6.0);
+                self.inspector.show(ui, &self.engine, &mut self.session, &snap);
+            });
+        }
         let frame = egui::Frame::new().fill(theme::BG).inner_margin(12.0);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            self.mixer.show(ui, &self.engine, &mut self.session, &snap, &mut self.textures);
+            let preview = self.mixer.show(ui, &self.engine, &mut self.session, &snap, &mut self.textures);
+            self.inspector.handles(ui, preview, &self.engine, &mut self.session, &snap);
         });
         self.panel.record(&snap);
         self.panel.show(&ctx, &self.engine, &snap, &mut self.settings);

@@ -1,6 +1,7 @@
 //! La rangée d'entrées : vignettes, commandes de lecture, ajout de fichiers.
 use crate::i18n::t;
 use crate::icons::{self, Icon};
+use crate::inspector::Inspector;
 use crate::session::{Session, colors};
 use crate::textures::Textures;
 use crate::theme;
@@ -13,6 +14,13 @@ use std::path::PathBuf;
 
 pub struct Inputs {
     picked: (Sender<PathBuf>, Receiver<PathBuf>),
+}
+
+/// Ce que l'utilisateur demande depuis une vignette.
+enum Action {
+    Select,
+    Tune,
+    Remove,
 }
 
 impl Default for Inputs {
@@ -28,6 +36,7 @@ impl Inputs {
         engine: &Engine,
         session: &mut Session,
         snap: &Snapshot,
+        inspector: &mut Inspector,
         textures: &mut Textures,
     ) {
         ui.horizontal(|ui| {
@@ -43,6 +52,13 @@ impl Inputs {
                     }
                 }
                 ui.separator();
+                let scene = ui.button(t("Composition", "Scene"));
+                let hint = t("Fond noir pour assembler des calques", "Black base to stack layers on");
+                if scene.on_hover_text(hint).clicked() {
+                    let id = session.add(engine, SourceSpec::Scene);
+                    engine.send(Command::Preview(Some(id)));
+                    inspector.open(id);
+                }
                 if ui.button(t("Mire animée", "Test bars")).clicked() {
                     session.add(engine, SourceSpec::Bars);
                 }
@@ -65,8 +81,14 @@ impl Inputs {
                 for (n, item) in session.items.iter().enumerate() {
                     // Le moteur le découvre à l'image suivante.
                     let Some(info) = snap.inputs.iter().find(|i| i.id == item.id) else { continue };
-                    if self.tile(ui, engine, n + 1, &item.name, info, snap, textures) {
-                        removed = Some(item.id);
+                    match self.tile(ui, engine, n + 1, &item.name, info, snap, textures) {
+                        Some(Action::Remove) => removed = Some(item.id),
+                        Some(Action::Tune) => {
+                            engine.send(Command::Preview(Some(item.id)));
+                            inspector.open(item.id);
+                        }
+                        Some(Action::Select) => inspector.follow(item.id),
+                        None => {}
                     }
                 }
             });
@@ -158,7 +180,6 @@ impl Inputs {
         });
     }
 
-    /// Vrai si l'utilisateur demande son retrait.
     #[allow(clippy::too_many_arguments)]
     fn tile(
         &mut self,
@@ -169,7 +190,7 @@ impl Inputs {
         input: &InputInfo,
         snap: &Snapshot,
         textures: &mut Textures,
-    ) -> bool {
+    ) -> Option<Action> {
         let image = vec2(theme::TILE_W, theme::TILE_W * 9.0 / 16.0);
         let (rect, response) =
             ui.allocate_exact_size(image + vec2(0.0, theme::TILE_FOOT + theme::TRANSPORT), Sense::click());
@@ -215,20 +236,36 @@ impl Inputs {
                 ));
             }
         }
+        let mut action = None;
+        let hovered = ui.rect_contains_pointer(rect);
+        if hovered {
+            let corner = Rect::from_min_size(top.right_top() + vec2(-26.0, 4.0), vec2(22.0, 22.0));
+            ui.painter().rect_filled(corner, 4, theme::PANEL.gamma_multiply(0.85));
+            let mut ui =
+                ui.new_child(egui::UiBuilder::new().max_rect(corner.shrink(1.0)).id_salt((input.id, "tune")));
+            if icons::button(&mut ui, Icon::Tune, theme::TEXT, t("Régler", "Adjust")).clicked() {
+                action = Some(Action::Tune);
+            }
+        }
         if response.clicked() {
+            action = Some(Action::Select);
             engine.send(Command::Preview(Some(input.id)));
         }
         if response.double_clicked() {
             engine.send(Command::Cut);
         }
-        let mut remove = false;
         response.context_menu(|ui| {
+            if ui.button(t("Régler", "Adjust")).clicked() {
+                action = Some(Action::Tune);
+            }
             // Retirer ce qui est à l'antenne donnerait du noir : jamais par mégarde.
             let button = egui::Button::new(t("Retirer", "Remove"));
             let r = ui.add_enabled(!input.on_air, button);
-            remove = r.on_disabled_hover_text(t("À l'antenne", "On air")).clicked();
+            if r.on_disabled_hover_text(t("À l'antenne", "On air")).clicked() {
+                action = Some(Action::Remove);
+            }
         });
-        remove
+        action
     }
 }
 

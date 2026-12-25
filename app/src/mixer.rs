@@ -4,7 +4,7 @@ use crate::session::Session;
 use crate::textures::Textures;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
-use rl_engine::{Command, Direction, Engine, InputId, MediaKind, Snapshot, TransitionConfig, TransitionKind};
+use rl_engine::{Command, Direction, Engine, MediaKind, Snapshot, TransitionConfig, TransitionKind};
 
 const COLUMN: f32 = 132.0;
 const TITLE: f32 = 24.0;
@@ -17,6 +17,7 @@ pub struct Mixer {
 }
 
 impl Mixer {
+    /// Rend le rectangle de l'aperçu à l'écran.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -24,17 +25,13 @@ impl Mixer {
         session: &mut Session,
         snap: &Snapshot,
         textures: &mut Textures,
-    ) {
+    ) -> Rect {
         let area = ui.available_rect_before_wrap();
         let side = ((area.width() - COLUMN) / 2.0).max(80.0);
         let left = Rect::from_min_size(area.min, vec2(side, area.height()));
         let right = Rect::from_min_size(pos2(area.max.x - side, area.min.y), left.size());
-        let name = |id: Option<InputId>| {
-            let item = session.items.iter().find(|i| Some(i.id) == id);
-            item.map_or_else(|| t("Noir", "Black").to_string(), |i| i.name.clone())
-        };
-        let preview = (t("APERÇU", "PREVIEW"), name(snap.preview), theme::PREVIEW);
-        let program = (t("PROGRAMME", "PROGRAM"), name(snap.program), theme::LIVE);
+        let preview = (t("APERÇU", "PREVIEW"), session.name(snap.preview), theme::PREVIEW);
+        let program = (t("PROGRAMME", "PROGRAM"), session.name(snap.program), theme::LIVE);
         let aspect = snap.format.aspect();
         let top = monitor(ui, textures, left, aspect, preview, &snap.preview_target.view);
         monitor(ui, textures, right, aspect, program, &snap.program_target.view);
@@ -47,6 +44,7 @@ impl Mixer {
         ui.scope_builder(egui::UiBuilder::new().max_rect(column).layout(layout), |ui| {
             self.controls(ui, engine, session, snap);
         });
+        top
     }
 
     fn controls(&mut self, ui: &mut egui::Ui, engine: &Engine, session: &mut Session, snap: &Snapshot) {

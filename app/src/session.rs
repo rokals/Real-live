@@ -1,12 +1,13 @@
 //! Ce que l'utilisateur a préparé : entrées et réglages. L'interface en est la
 //! seule autrice ; chaque changement est aussitôt transmis au moteur.
 use crate::i18n::t;
-use rl_engine::{Command, Engine, InputId, SourceSpec, TransitionConfig};
+use rl_engine::{Command, Engine, InputConfig, InputId, SourceSpec, TransitionConfig};
 use std::path::PathBuf;
 
 pub struct Item {
     pub id: InputId,
     pub name: String,
+    pub config: InputConfig,
 }
 
 #[derive(Default)]
@@ -18,7 +19,7 @@ pub struct Session {
 impl Session {
     pub fn add(&mut self, engine: &Engine, spec: SourceSpec) -> InputId {
         let id = engine.add(spec.clone());
-        self.items.push(Item { id, name: default_name(&spec) });
+        self.items.push(Item { id, name: default_name(&spec), config: InputConfig::default() });
         id
     }
 
@@ -26,8 +27,26 @@ impl Session {
         self.add(engine, SourceSpec::File(path))
     }
 
+    pub fn name(&self, id: Option<InputId>) -> String {
+        let item = self.items.iter().find(|i| Some(i.id) == id);
+        item.map_or_else(|| t("Noir", "Black").to_string(), |i| i.name.clone())
+    }
+
+    pub fn configure(&mut self, engine: &Engine, id: InputId, config: InputConfig) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id && i.config != config) {
+            item.config = config.clone();
+            engine.send(Command::Configure(id, Box::new(config)));
+        }
+    }
+
     pub fn remove(&mut self, engine: &Engine, id: InputId) {
         self.items.retain(|i| i.id != id);
+        // Les compositions qui l'utilisaient perdent ce calque.
+        let users: Vec<_> = self.items.iter().map(|i| (i.id, i.config.clone())).collect();
+        for (user, mut config) in users {
+            config.layers.retain(|l| l.source != id);
+            self.configure(engine, user, config);
+        }
         let mut transition = self.transition;
         transition.stinger.take_if(|s| *s == id);
         self.set_transition(engine, transition);

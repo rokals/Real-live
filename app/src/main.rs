@@ -4,6 +4,7 @@ mod app;
 mod i18n;
 mod icons;
 mod inputs;
+mod inspector;
 mod logs;
 mod mixer;
 mod session;

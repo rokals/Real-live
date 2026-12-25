@@ -9,6 +9,12 @@ pub enum Icon {
     Loop,
     Image,
     Sound,
+    Cross,
+    Up,
+    Down,
+    Shown,
+    Hidden,
+    Tune,
 }
 
 pub fn button(ui: &mut egui::Ui, icon: Icon, color: Color32, label: &str) -> Response {
@@ -49,6 +55,31 @@ pub fn draw(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
                 let half = r.height() * h / 2.0;
                 let y = r.center().y;
                 p.line_segment([pos2(x, y - half), pos2(x, y + half)], Stroke::new(r.width() / 10.0, color));
+            }
+        }
+        Icon::Cross => {
+            let s = Stroke::new(1.5, color);
+            p.line_segment([r.left_top(), r.right_bottom()], s);
+            p.line_segment([r.right_top(), r.left_bottom()], s);
+        }
+        Icon::Up | Icon::Down => {
+            let d = if matches!(icon, Icon::Up) { -1.0 } else { 1.0 };
+            let (c, w) = (r.center(), r.width() / 2.0);
+            let points = vec![c + vec2(-w, -d * 2.5), c + vec2(0.0, d * 2.5), c + vec2(w, -d * 2.5)];
+            p.add(Shape::line(points, Stroke::new(1.6, color)));
+        }
+        Icon::Shown => {
+            p.circle_filled(r.center(), 3.5, color);
+            p.circle_stroke(r.center(), 5.0, Stroke::new(1.0, color));
+        }
+        Icon::Hidden => {
+            p.circle_stroke(r.center(), 5.0, Stroke::new(1.0, color));
+        }
+        Icon::Tune => {
+            for (i, knob) in [0.3, 0.7, 0.45].into_iter().enumerate() {
+                let y = r.top() + r.height() * (i as f32 + 0.5) / 3.0;
+                p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.2, color));
+                p.circle_filled(pos2(r.left() + r.width() * knob, y), 1.9, color);
             }
         }
         Icon::Loop => {
