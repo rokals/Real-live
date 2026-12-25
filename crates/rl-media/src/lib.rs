@@ -9,11 +9,13 @@ mod deinterlace;
 mod frame;
 mod hardware;
 mod live;
+mod ndi;
 mod player;
 
 pub use capture::{CaptureDevice, CaptureMode, CaptureSpec, Driver, devices, modes};
 pub use frame::VideoFrame;
 pub use live::{Live, LiveStatus, Signal};
+pub use ndi::available as ndi_available;
 pub use player::{MediaInfo, MediaKind, Phase, Player, Status};
 
 /// À appeler une fois au démarrage.

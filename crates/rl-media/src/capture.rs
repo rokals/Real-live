@@ -3,7 +3,7 @@
 //! s'annonce comme une source vidéo ordinaire.
 #![allow(clippy::unnecessary_cast)] // Le type des constantes de FFmpeg change selon le système.
 use crate::live::{Intake, Sink};
-use crate::{aja, decklink};
+use crate::{aja, decklink, ndi};
 use ffmpeg_next::{Dictionary, Packet, codec, ffi, format, frame, media};
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -19,6 +19,8 @@ pub enum Driver {
     DeckLink,
     /// Carte AJA, par son SDK.
     Aja,
+    /// Source NDI du réseau.
+    Ndi,
     /// Générateur interne, pour les tests.
     Test,
 }
@@ -87,6 +89,7 @@ pub fn devices() -> Vec<CaptureDevice> {
         if format.is_null()
             || ffi::avdevice_list_input_sources(format, ptr::null(), ptr::null_mut(), &mut found) < 0
         {
+            list.extend(ndi::devices());
             return list;
         }
         for i in 0..(*found).nb_devices as usize {
@@ -107,6 +110,7 @@ pub fn devices() -> Vec<CaptureDevice> {
         }
         ffi::avdevice_free_list_devices(&mut found);
     }
+    list.extend(ndi::devices());
     list
 }
 
@@ -120,8 +124,8 @@ pub fn modes(device: &CaptureDevice) -> Vec<CaptureMode> {
     match device.driver {
         Driver::System => {}
         Driver::DeckLink => return decklink::modes(device),
-        // Le format AJA est toujours lu sur le signal.
-        Driver::Aja | Driver::Test => return Vec::new(),
+        // Ici le format est toujours celui du signal.
+        Driver::Aja | Driver::Ndi | Driver::Test => return Vec::new(),
     }
     let _one = LISTING.lock().unwrap();
     LINES.lock().unwrap().clear();
@@ -281,6 +285,7 @@ pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
     let input = match spec.driver {
         Driver::DeckLink => return decklink::read(spec, sink),
         Driver::Aja => return aja::read(spec, sink),
+        Driver::Ndi => return ndi::read(spec, sink),
         Driver::Test => open(c"lavfi", &spec.id, Dictionary::new()),
         Driver::System => {
             let device = CaptureDevice { driver: spec.driver, id: spec.id.clone(), name: spec.name.clone() };

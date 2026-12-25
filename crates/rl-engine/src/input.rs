@@ -71,6 +71,12 @@ impl Input {
         }
     }
 
+    pub fn set_tally(&self, program: bool, preview: bool) {
+        if let Some(l) = &self.live {
+            l.set_tally(program, preview);
+        }
+    }
+
     /// Envoie la dernière image au GPU, puis rend aussitôt sa mémoire.
     pub fn upload(&mut self, comp: &Compositor) {
         if let Some(frame) = self.pending.take() {

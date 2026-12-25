@@ -4,7 +4,9 @@ use crate::session::Session;
 use crate::theme;
 use crossbeam_channel::{Receiver, unbounded};
 use eframe::egui::{self, RichText};
-use rl_engine::{CaptureDevice, CaptureMode, CaptureSpec, Command, Engine, InputId, SourceSpec, media};
+use rl_engine::{
+    CaptureDevice, CaptureMode, CaptureSpec, Command, Driver, Engine, InputId, SourceSpec, media,
+};
 
 #[derive(Default)]
 pub struct CaptureDialog {
@@ -70,13 +72,14 @@ impl CaptureDialog {
                         done = true;
                     }
                 }
+                self.ndi_note(ui);
             });
         self.open = open && !done;
     }
 
     fn device_list(&mut self, ui: &mut egui::Ui, session: &Session) {
         ui.horizontal(|ui| {
-            ui.label(t("Appareils branchés", "Connected devices"));
+            ui.label(t("Appareils et sources réseau", "Devices and network sources"));
             let busy = self.listing.is_some();
             if ui.add_enabled(!busy, egui::Button::new(t("Actualiser", "Refresh"))).clicked() {
                 self.open(ui.ctx(), self.replacing);
@@ -98,10 +101,13 @@ impl CaptureDialog {
         for d in self.devices.clone() {
             // Un appareil ne s'ouvre qu'une fois ; son image, elle, sert partout.
             let user = session.items.iter().find(|i| {
-                Some(i.id) != self.replacing && matches!(&i.spec, SourceSpec::Capture(c) if c.id == d.id)
+                Some(i.id) != self.replacing
+                    && matches!(&i.spec, SourceSpec::Capture(c) if c.driver == d.driver && c.id == d.id)
             });
             let on = self.chosen.as_ref() == Some(&d);
-            let r = ui.add_enabled(user.is_none(), egui::Button::selectable(on, &d.name));
+            let prefix = if d.driver == Driver::Ndi { "NDI · " } else { "" };
+            let r =
+                ui.add_enabled(user.is_none(), egui::Button::selectable(on, format!("{prefix}{}", d.name)));
             let r = r.on_disabled_hover_text(user.map_or(String::new(), |i| {
                 format!("{} « {} »", t("Déjà utilisé par l'entrée", "Already used by input"), i.name)
             }));
@@ -111,6 +117,27 @@ impl CaptureDialog {
                 (self.modes, self.mode, self.chosen) = (Vec::new(), None, Some(d));
             }
         }
+    }
+
+    /// Mentions demandées par NDI partout où l'on choisit une source.
+    fn ndi_note(&self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if self.listing.is_none() && !media::ndi_available() {
+                ui.colored_label(
+                    theme::MUTED,
+                    t("Pour les sources NDI®, installe NDI Tools :", "For NDI® sources, install NDI Tools:"),
+                );
+            } else {
+                ui.colored_label(
+                    theme::MUTED,
+                    t("Sources NDI® du réseau incluses.", "NDI® network sources included."),
+                );
+            }
+            ui.hyperlink_to("ndi.video", "https://ndi.video");
+        });
+        ui.label(RichText::new("NDI® is a registered trademark of Vizrt NDI AB.").weak().size(10.0));
     }
 
     fn mode_list(&mut self, ui: &mut egui::Ui) {
