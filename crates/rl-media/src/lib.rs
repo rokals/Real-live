@@ -11,12 +11,14 @@ mod hardware;
 mod live;
 mod ndi;
 mod player;
+mod screen;
 
 pub use capture::{CaptureDevice, CaptureMode, CaptureSpec, Driver, devices, modes};
 pub use frame::VideoFrame;
 pub use live::{Live, LiveStatus, Signal};
 pub use ndi::available as ndi_available;
 pub use player::{MediaInfo, MediaKind, Phase, Player, Status};
+pub use screen::screens;
 
 /// À appeler une fois au démarrage.
 pub fn init() {

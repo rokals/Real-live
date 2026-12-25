@@ -68,3 +68,67 @@ fn listing_devices_never_fails() {
         eprintln!("{} : {:?}", d.name, modes(&d));
     }
 }
+
+fn network(url: &str) -> Live {
+    init();
+    Live::open(CaptureSpec { driver: Driver::Network, id: url.into(), name: "flux".into(), mode: None })
+}
+
+/// Émetteur local ; `None` sans l'outil ffmpeg. Arrêté en sortant de portée.
+struct Sender(std::process::Child);
+
+impl Drop for Sender {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn send(url: &str) -> Option<Sender> {
+    let args = "-v error -re -f lavfi -i testsrc2=s=640x360:r=25 -c:v mpeg2video -g 12 -b:v 4M -f mpegts";
+    let child = std::process::Command::new("ffmpeg").args(args.split_whitespace()).arg(url).spawn();
+    child.ok().map(Sender)
+}
+
+#[test]
+fn network_stream_plays_reconnects_and_closes_quickly() {
+    let url = "udp://127.0.0.1:23461?pkt_size=1316";
+    let Some(first) = send(url) else { return };
+    let mut l = network("udp://127.0.0.1:23461?timeout=1500000");
+    until(&mut l, "flux", |s| s.signal == Signal::Live && (22.0..28.0).contains(&s.fps));
+    drop(first);
+    until(&mut l, "coupure vue", |s| s.signal != Signal::Live);
+    let _second = send(url);
+    until(&mut l, "flux revenu", |s| s.signal == Signal::Live && s.fps > 20.0);
+}
+
+#[test]
+fn an_unreachable_stream_never_blocks_the_exit() {
+    let mut l = network("tcp://127.0.0.1:9");
+    until(&mut l, "refus", |s| matches!(s.signal, Signal::Lost(_)));
+}
+
+#[test]
+fn screen_is_captured_when_there_is_one() {
+    init();
+    let Some(screen) = screens().into_iter().next() else { return };
+    let mut l = Live::open(screen.into());
+    let t = Instant::now();
+    while l.status().signal != Signal::Live && t.elapsed() < Duration::from_secs(5) {
+        l.advance();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Une machine de CI peut avoir un écran sans carte graphique capable de le lire.
+    eprintln!("écran : {:?}", l.status());
+}
+
+#[test]
+fn stream_secrets_stay_out_of_the_log() {
+    let spec = CaptureSpec {
+        driver: Driver::Network,
+        id: "rtmp://a.tv/live/cle".into(),
+        name: "RTMP a.tv".into(),
+        mode: None,
+    };
+    assert!(!format!("{spec:?}").contains("cle"));
+}

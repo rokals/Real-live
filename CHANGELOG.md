@@ -1,5 +1,14 @@
 # Journal des versions
 
+## 0.3.4
+
+Écran et réseau.
+
+- Capture d'un écran entier ou, sous Windows, d'une seule fenêtre
+- Flux réseau en entrée : SRT (appel ou écoute), RTMP, RTSP, HLS, UDP, RTP
+- Reconnexion automatique, la dernière image reste à l'antenne entre-temps
+- Les adresses de flux ne sont jamais écrites dans le journal
+
 ## 0.3.3
 
 NDI®.

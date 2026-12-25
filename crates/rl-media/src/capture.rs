@@ -3,13 +3,13 @@
 //! s'annonce comme une source vidéo ordinaire.
 #![allow(clippy::unnecessary_cast)] // Le type des constantes de FFmpeg change selon le système.
 use crate::live::{Intake, Sink};
-use crate::{aja, decklink, ndi};
+use crate::{aja, decklink, ndi, screen};
 use ffmpeg_next::{Dictionary, Packet, codec, ffi, format, frame, media};
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Driver {
@@ -21,6 +21,10 @@ pub enum Driver {
     Aja,
     /// Source NDI du réseau.
     Ndi,
+    /// Adresse SRT, RTMP, RTSP, HTTP…
+    Network,
+    /// Écran ou fenêtre de cette machine.
+    Screen,
     /// Générateur interne, pour les tests.
     Test,
 }
@@ -53,7 +57,7 @@ pub struct CaptureDevice {
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct CaptureSpec {
     pub driver: Driver,
     pub id: String,
@@ -61,6 +65,15 @@ pub struct CaptureSpec {
     /// `None` : le meilleur format trouvé.
     #[serde(default)]
     pub mode: Option<CaptureMode>,
+}
+
+/// Sert au journal : l'adresse d'un flux contient souvent une clé ou un mot de
+/// passe, elle n'y figure donc jamais.
+impl std::fmt::Debug for CaptureSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let id = if self.driver == Driver::Network { "…" } else { &self.id };
+        write!(f, "{:?} « {} » ({id}) {:?}", self.driver, self.name, self.mode)
+    }
 }
 
 impl From<CaptureDevice> for CaptureSpec {
@@ -125,7 +138,7 @@ pub fn modes(device: &CaptureDevice) -> Vec<CaptureMode> {
         Driver::System => {}
         Driver::DeckLink => return decklink::modes(device),
         // Ici le format est toujours celui du signal.
-        Driver::Aja | Driver::Ndi | Driver::Test => return Vec::new(),
+        Driver::Aja | Driver::Ndi | Driver::Network | Driver::Screen | Driver::Test => return Vec::new(),
     }
     let _one = LISTING.lock().unwrap();
     LINES.lock().unwrap().clear();
@@ -140,7 +153,7 @@ pub fn modes(device: &CaptureDevice) -> Vec<CaptureMode> {
         let level = ffi::av_log_get_level();
         ffi::av_log_set_level(ffi::AV_LOG_INFO as c_int);
         ffi::av_log_set_callback(Some(collect));
-        let _ = open(SYSTEM, &url(&device.id), options);
+        let _ = open(Some(SYSTEM), &url(&device.id), options, None);
         ffi::av_log_set_callback(Some(ffi::av_log_default_callback));
         ffi::av_log_set_level(level);
     }
@@ -239,18 +252,37 @@ fn url(id: &str) -> String {
     if cfg!(windows) { format!("video={id}") } else { id.to_string() }
 }
 
-fn open(kind: &CStr, url: &str, options: Dictionary) -> Result<format::context::Input, ffmpeg_next::Error> {
+/// Interrompt un appel réseau bloquant dès qu'on ferme la source.
+unsafe extern "C" fn interrupted(sink: *mut c_void) -> c_int {
+    // SAFETY: le puits vit plus longtemps que toute lecture (voir `read`).
+    unsafe { &*(sink as *const Sink) }.stopped() as c_int
+}
+
+/// `kind` : pilote FFmpeg imposé, sinon reconnu d'après l'adresse.
+fn open(
+    kind: Option<&CStr>,
+    url: &str,
+    options: Dictionary,
+    sink: Option<&Sink>,
+) -> Result<format::context::Input, ffmpeg_next::Error> {
     let url = CString::new(url).map_err(|_| ffmpeg_next::Error::InvalidData)?;
     // SAFETY: séquence documentée de FFmpeg ; en cas d'échec il libère lui-même
     // le contexte, sinon `Input` en devient propriétaire.
     unsafe {
-        let format = ffi::av_find_input_format(kind.as_ptr());
-        if format.is_null() {
+        let format = kind.map_or(ptr::null(), |k| ffi::av_find_input_format(k.as_ptr()));
+        if kind.is_some() && format.is_null() {
             return Err(ffmpeg_next::Error::DemuxerNotFound);
         }
         let mut context = ffi::avformat_alloc_context();
-        // Lecture sans blocage : le fil doit pouvoir s'arrêter même si la carte se tait.
-        (*context).flags |= ffi::AVFMT_FLAG_NONBLOCK as c_int | ffi::AVFMT_FLAG_NOBUFFER as c_int;
+        (*context).flags |= ffi::AVFMT_FLAG_NOBUFFER as c_int;
+        if kind.is_some() {
+            // Lecture sans blocage : le fil doit pouvoir s'arrêter même si la carte se tait.
+            (*context).flags |= ffi::AVFMT_FLAG_NONBLOCK as c_int;
+        }
+        if let Some(s) = sink {
+            (*context).interrupt_callback =
+                ffi::AVIOInterruptCB { callback: Some(interrupted), opaque: s as *const Sink as *mut c_void };
+        }
         let mut options = options.disown();
         let r = ffi::avformat_open_input(&mut context, url.as_ptr(), format, &mut options);
         ffi::av_dict_free(&mut options);
@@ -279,6 +311,46 @@ fn options(mode: Option<&CaptureMode>) -> Dictionary<'static> {
     o
 }
 
+fn network_options(url: &str) -> Dictionary<'static> {
+    let mut o = Dictionary::new();
+    // Reconnaître le flux vite : moins d'attente, moins de retard accumulé.
+    o.set("analyzeduration", "1000000");
+    o.set("fflags", "nobuffer");
+    if url.starts_with("rtsp") {
+        // Par UDP, la moindre perte abîme l'image.
+        o.set("rtsp_transport", "tcp");
+        o.set("timeout", "5000000");
+    } else if url.starts_with("http") {
+        o.set("rw_timeout", "5000000");
+    }
+    o
+}
+
+/// Certains flux arrivent par paquets de plusieurs secondes (HLS) : on les
+/// étale à leur vraie cadence. Un flux régulier passe sans attendre.
+#[derive(Default)]
+struct Pace {
+    /// Instant réel et horodatage de la première image.
+    anchor: Option<(Instant, f64)>,
+}
+
+impl Pace {
+    fn wait(&mut self, time: f64, sink: &Sink) {
+        let now = Instant::now();
+        let (start, first) = *self.anchor.get_or_insert((now, time));
+        let ahead = time - first - (now - start).as_secs_f64();
+        // Retard, ou horloge de l'émetteur qui a sauté : on repart d'ici.
+        if !(-0.04..10.0).contains(&ahead) {
+            self.anchor = Some((now, time));
+            return;
+        }
+        let until = now + Duration::from_secs_f64(ahead.max(0.0));
+        while Instant::now() < until && !sink.stopped() {
+            std::thread::sleep((until - Instant::now()).min(Duration::from_millis(20)));
+        }
+    }
+}
+
 /// Lit l'appareil jusqu'à l'arrêt demandé (`Ok`) ou une erreur.
 pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
     let error = |e: ffmpeg_next::Error| e.to_string();
@@ -286,23 +358,30 @@ pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
         Driver::DeckLink => return decklink::read(spec, sink),
         Driver::Aja => return aja::read(spec, sink),
         Driver::Ndi => return ndi::read(spec, sink),
-        Driver::Test => open(c"lavfi", &spec.id, Dictionary::new()),
+        Driver::Test => open(Some(c"lavfi"), &spec.id, Dictionary::new(), None),
+        Driver::Screen => {
+            let (kind, url, options) = screen::source(&spec.id)?;
+            open(Some(kind), &url, options, None)
+        }
+        Driver::Network => open(None, &spec.id, network_options(&spec.id), Some(sink)),
         Driver::System => {
             let device = CaptureDevice { driver: spec.driver, id: spec.id.clone(), name: spec.name.clone() };
             let mode = spec.mode.clone().or_else(|| modes(&device).into_iter().next());
-            open(SYSTEM, &url(&spec.id), options(mode.as_ref())).or_else(|e| {
+            open(Some(SYSTEM), &url(&spec.id), options(mode.as_ref()), None).or_else(|e| {
                 // Format refusé (appareil remplacé, port USB plus lent) : celui par défaut.
                 if mode.is_none() {
                     return Err(e);
                 }
                 log::warn!("{} : format refusé ({e}), essai par défaut", spec.name);
-                open(SYSTEM, &url(&spec.id), options(None))
+                open(Some(SYSTEM), &url(&spec.id), options(None), None)
             })
         }
     };
     let mut input = input.map_err(error)?;
     let stream = input.streams().best(media::Type::Video).ok_or("aucune image dans cette source")?;
     let index = stream.index();
+    let time_base = f64::from(stream.time_base());
+    let mut pace = (spec.driver == Driver::Network).then(Pace::default);
     let mut context = codec::context::Context::from_parameters(stream.parameters()).map_err(error)?;
     // Découper chaque image entre les fils n'ajoute aucun retard, alors que
     // décoder plusieurs images à la fois en coûte une par fil.
@@ -323,6 +402,12 @@ pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
                 }
                 let mut raw = frame::Video::empty();
                 while decoder.receive_frame(&mut raw).is_ok() {
+                    if let (Some(p), Some(t)) = (&mut pace, raw.timestamp()) {
+                        p.wait(t as f64 * time_base, sink);
+                    }
+                    if spec.driver == Driver::Screen {
+                        screen::drop_alpha(&mut raw);
+                    }
                     intake.push(std::mem::replace(&mut raw, frame::Video::empty()));
                 }
             }
