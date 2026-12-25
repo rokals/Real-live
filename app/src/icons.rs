@@ -11,7 +11,7 @@ pub enum Icon {
 
 pub fn button(ui: &mut egui::Ui, icon: Icon, color: Color32, label: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, 4, theme::CARD_HOVER);
     }
