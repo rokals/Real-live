@@ -109,7 +109,7 @@ impl App {
         ui.label(format!("{:.2} {}", s.fps, t("i/s", "fps")));
     }
 
-    fn shortcuts(&self, ctx: &egui::Context) {
+    fn shortcuts(&self, ctx: &egui::Context, snap: &Snapshot) {
         // Un champ ou un bouton choisi au clavier garde ses touches.
         if ctx.memory(|m| m.focused().is_some()) {
             return;
@@ -120,6 +120,11 @@ impl App {
             }
             if i.key_pressed(Key::Enter) {
                 self.engine.send(Command::Auto);
+            }
+            for (n, key) in [Key::F1, Key::F2, Key::F3, Key::F4].into_iter().enumerate() {
+                if i.key_pressed(key) && self.session.overlays[n].source.is_some() {
+                    self.engine.send(Command::Overlay(n, !snap.overlays[n]));
+                }
             }
             // Par le texte et non la touche : sur un clavier AZERTY, les chiffres
             // demandent Maj, mais le pavé numérique passe partout.
@@ -140,7 +145,7 @@ impl eframe::App for App {
         let snap = self.engine.snapshot();
         let ctx = ui.ctx().clone();
         let before = self.settings.clone();
-        self.shortcuts(&ctx);
+        self.shortcuts(&ctx, &snap);
         for path in self.inputs.collect_files(&ctx) {
             self.session.add_file(&self.engine, path);
         }

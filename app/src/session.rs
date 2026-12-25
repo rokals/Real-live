@@ -1,7 +1,9 @@
 //! Ce que l'utilisateur a préparé : entrées et réglages. L'interface en est la
 //! seule autrice ; chaque changement est aussitôt transmis au moteur.
 use crate::i18n::t;
-use rl_engine::{Command, Engine, InputConfig, InputId, SourceSpec, TransitionConfig};
+use rl_engine::{
+    Command, Engine, InputConfig, InputId, OVERLAYS, OverlayConfig, SourceSpec, TransitionConfig,
+};
 use std::path::PathBuf;
 
 pub struct Item {
@@ -14,6 +16,7 @@ pub struct Item {
 pub struct Session {
     pub items: Vec<Item>,
     pub transition: TransitionConfig,
+    pub overlays: [OverlayConfig; OVERLAYS],
 }
 
 impl Session {
@@ -50,7 +53,23 @@ impl Session {
         let mut transition = self.transition;
         transition.stinger.take_if(|s| *s == id);
         self.set_transition(engine, transition);
+        for n in 0..OVERLAYS {
+            let mut config = self.overlays[n];
+            config.source.take_if(|s| *s == id);
+            self.set_overlay(engine, n, config);
+        }
         engine.send(Command::Remove(id));
+    }
+
+    pub fn set_overlay(&mut self, engine: &Engine, n: usize, config: OverlayConfig) {
+        if config != self.overlays[n] {
+            // Sans source, il n'y a plus rien à afficher : le bouton s'éteint.
+            if config.source.is_none() {
+                engine.send(Command::Overlay(n, false));
+            }
+            self.overlays[n] = config;
+            engine.send(Command::SetOverlay(n, config));
+        }
     }
 
     pub fn set_transition(&mut self, engine: &Engine, config: TransitionConfig) {

@@ -1,5 +1,6 @@
 //! Aperçu à gauche, programme à droite, commandes de passage au milieu.
 use crate::i18n::t;
+use crate::overlays::{self, Overlays};
 use crate::session::Session;
 use crate::textures::Textures;
 use crate::theme;
@@ -14,6 +15,7 @@ pub struct Mixer {
     bar: f32,
     /// La barre est arrivée au bout : on attend qu'elle soit relâchée.
     finished: bool,
+    overlays: Overlays,
 }
 
 impl Mixer {
@@ -26,7 +28,10 @@ impl Mixer {
         snap: &Snapshot,
         textures: &mut Textures,
     ) -> Rect {
-        let area = ui.available_rect_before_wrap();
+        let mut area = ui.available_rect_before_wrap();
+        let strip = Rect::from_min_max(pos2(area.min.x, area.max.y - overlays::HEIGHT), area.max);
+        area.max.y = strip.min.y - 10.0;
+        self.overlays.show(ui, strip, engine, session, snap);
         let side = ((area.width() - COLUMN) / 2.0).max(80.0);
         let left = Rect::from_min_size(area.min, vec2(side, area.height()));
         let right = Rect::from_min_size(pos2(area.max.x - side, area.min.y), left.size());

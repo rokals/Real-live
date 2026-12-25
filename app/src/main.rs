@@ -7,6 +7,7 @@ mod inputs;
 mod inspector;
 mod logs;
 mod mixer;
+mod overlays;
 mod session;
 mod settings;
 mod textures;

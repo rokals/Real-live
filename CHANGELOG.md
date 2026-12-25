@@ -1,5 +1,14 @@
 # Journal des versions
 
+## 0.2.3
+
+Incrustations.
+
+- Quatre incrustations au-dessus du programme : logo, bandeau, score, invité en vignette
+- Affichage au bouton ou avec F1 à F4, fondu d'apparition réglable
+- Elles restent en place pendant les coupes et les transitions
+- Position, taille, opacité, cadre et coins propres à chacune
+
 ## 0.2.2
 
 Calques et PiP.

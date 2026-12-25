@@ -23,7 +23,7 @@ Règles valables pour toutes les versions :
 - [x] **0.2.0** Aperçu / programme, coupe et fondu, barre de transition
 - [x] **0.2.1** Transitions : volets, glissement, zoom, stinger vidéo avec alpha
 - [x] **0.2.2** Calques et PiP : position, taille, recadrage, bordure, opacité
-- [ ] **0.2.3** Incrustations (canaux d'overlay) au-dessus du programme
+- [x] **0.2.3** Incrustations (canaux d'overlay) au-dessus du programme
 - [ ] **0.2.4** Chroma key et luma key, corrections de couleur
 - [ ] **0.2.5** Multiview configurable, sauvegarde et ouverture de projets
 
