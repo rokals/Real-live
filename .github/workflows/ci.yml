@@ -23,7 +23,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       release: ${{ steps.v.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
@@ -48,7 +48,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
       - if: runner.os == 'Linux'
         run: |
@@ -65,6 +65,8 @@ jobs:
           echo "LD_LIBRARY_PATH=$PWD/ffmpeg/lib" >> "$GITHUB_ENV"
           if [ "$RUNNER_OS" = Windows ]; then echo "$dir\\bin"; else echo "$dir/bin"; fi >> "$GITHUB_PATH"
       - run: cargo test --workspace --release
+      # Un plantage GPU peut être intermittent : on insiste.
+      - run: for i in $(seq 20); do cargo test -q --release -p rl-gpu -p rl-engine || exit 1; done
       - run: cargo build --release -p real-live
       - name: Archive
         run: |
@@ -97,7 +99,7 @@ jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
       - run: brew install ffmpeg pkgconf
       - run: cargo test --workspace
@@ -105,7 +107,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
       - run: |
           sudo apt-get update
@@ -120,7 +122,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           path: assets

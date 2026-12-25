@@ -1,12 +1,21 @@
 use crate::compositor::Target;
+use std::sync::OnceLock;
 
 /// Périphérique GPU sans fenêtre, pour les tests et les mesures. `None` sans GPU.
+///
+/// Un seul par processus, partagé entre fils comme dans l'application. En créer
+/// et détruire plusieurs à la fois fait planter le rendu logiciel de Windows.
 pub fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance.request_adapter(&Default::default()).await.ok()?;
-        adapter.request_device(&Default::default()).await.ok()
-    })
+    static DEVICE: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new();
+    DEVICE
+        .get_or_init(|| {
+            pollster::block_on(async {
+                let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+                let adapter = instance.request_adapter(&Default::default()).await.ok()?;
+                adapter.request_device(&Default::default()).await.ok()
+            })
+        })
+        .clone()
 }
 
 /// Relit une cible en RVBA. Bloquant : réservé aux tests et captures.
