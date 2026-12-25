@@ -32,7 +32,7 @@ Règles valables pour toutes les versions :
 - [x] **0.3.0** Cartes d'acquisition USB et webcams (DirectShow, V4L2), désentrelacement, reprise après débranchement
 - [x] **0.3.1** Blackmagic DeckLink en accès direct
 - [x] **0.3.2** AJA en accès direct
-- [ ] **0.3.3** NDI en réception : découverte sur le réseau, alpha, tally
+- [x] **0.3.3** NDI en réception : découverte sur le réseau, alpha, tally
 - [ ] **0.3.4** Diaporamas, playlists
 - [ ] **0.3.5** Capture d'écran et de fenêtre
 - [ ] **0.3.6** Flux réseau : SRT, RTMP, RTSP
@@ -87,9 +87,8 @@ Appels vidéo à distance.
 
 ## Points à trancher en route
 
-- **NDI** : le SDK est gratuit mais propriétaire. L'application chargera la
-  bibliothèque NDI installée sur la machine plutôt que de la redistribuer ;
-  licence à relire avant la 0.3.1.
-- **DeckLink et ASIO** : mêmes précautions.
+- **NDI, DeckLink, AJA** : rien n'est redistribué, on parle au pilote ou au
+  runtime installé sur la machine.
+- **ASIO** : licence à relire avant la 0.4.1.
 - **H.264 logiciel** : x264 est sous GPL. Le FFmpeg livré est en LGPL, donc
   l'encodage passera par les encodeurs matériels ou OpenH264.

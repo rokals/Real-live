@@ -1,5 +1,15 @@
 # Journal des versions
 
+## 0.3.3
+
+NDI®.
+
+- Sources NDI® du réseau dans la même liste que les cartes, dès que NDI Tools est installé
+- Transparence conservée, retour automatique quand une source revient sur le réseau
+- Voyant (tally) renvoyé aux caméras NDI : antenne et aperçu
+
+NDI® is a registered trademark of Vizrt NDI AB. https://ndi.video
+
 ## 0.3.2
 
 AJA.

@@ -1,0 +1,67 @@
+// Faux runtime NDI, compilé avec les en-têtes officiels (licence MIT) : il
+// annonce une source, envoie des images orange à moitié transparentes, et ne
+// passe au vert qu'une fois prévenu (tally) qu'il est à l'antenne.
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <atomic>
+#include <chrono>
+#include <thread>
+#define PROCESSINGNDILIB_API extern "C"
+#define PROCESSINGNDILIB_DEPRECATED
+#define NDILIB_CPP_DEFAULT_CONSTRUCTORS 0
+#define NDILIB_CPP_DEFAULT_VALUE(a) = (a)
+#include "Processing.NDI.structs.h"
+#include "Processing.NDI.Find.h"
+#include "Processing.NDI.Recv.h"
+
+static std::atomic<bool> on_air{false};
+static std::atomic<int> alive{0};
+static int token;
+
+extern "C" bool NDIlib_initialize(void) { return true; }
+NDIlib_find_instance_t NDIlib_find_create_v2(const NDIlib_find_create_t* o) {
+    return o && o->show_local_sources ? (NDIlib_find_instance_t)&token : nullptr;
+}
+const NDIlib_source_t* NDIlib_find_get_current_sources(NDIlib_find_instance_t, uint32_t* n) {
+    static NDIlib_source_t s;
+    s.p_ndi_name = "REGIE (Caméra 1)";
+    s.p_url_address = "10.0.0.7:5961";
+    *n = 1;
+    return &s;
+}
+bool NDIlib_find_wait_for_sources(NDIlib_find_instance_t, uint32_t) { return true; }
+
+NDIlib_recv_instance_t NDIlib_recv_create_v3(const NDIlib_recv_create_v3_t* o) {
+    if (strcmp(o->source_to_connect_to.p_ndi_name, "REGIE (Caméra 1)") || strcmp(o->p_ndi_recv_name, "Real-Live")
+        || strcmp(o->source_to_connect_to.p_url_address, "10.0.0.7:5961")
+        || o->color_format != NDIlib_recv_color_format_UYVY_BGRA || o->bandwidth != NDIlib_recv_bandwidth_highest
+        || o->allow_video_fields)
+        return nullptr;
+    alive++;
+    return (NDIlib_recv_instance_t)&token;
+}
+void NDIlib_recv_destroy(NDIlib_recv_instance_t) { alive--; }
+NDIlib_frame_type_e NDIlib_recv_capture_v2(NDIlib_recv_instance_t, NDIlib_video_frame_v2_t* v,
+                                           NDIlib_audio_frame_v2_t*, NDIlib_metadata_frame_t*, uint32_t) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const int w = 640, h = 480, stride = w * 4 + 32;
+    memset(v, 0, sizeof(*v));
+    v->xres = w; v->yres = h;
+    v->FourCC = NDIlib_FourCC_type_BGRA;
+    v->frame_rate_N = 50; v->frame_rate_D = 1;
+    v->picture_aspect_ratio = 16.0f / 9.0f;  // pixels larges
+    v->frame_format_type = NDIlib_frame_format_type_progressive;
+    v->line_stride_in_bytes = stride;
+    v->p_data = (uint8_t*)calloc(1, stride * h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            uint8_t* p = v->p_data + y * stride + x * 4;
+            p[0] = 0; p[1] = on_air ? 255 : 128; p[2] = on_air ? 0 : 255; p[3] = 128;
+        }
+    return NDIlib_frame_type_video;
+}
+void NDIlib_recv_free_video_v2(NDIlib_recv_instance_t, const NDIlib_video_frame_v2_t* v) { free(v->p_data); }
+bool NDIlib_recv_set_tally(NDIlib_recv_instance_t, const NDIlib_tally_t* t) { on_air = t->on_program; return true; }
+int NDIlib_recv_get_no_connections(NDIlib_recv_instance_t) { return 1; }

@@ -538,6 +538,7 @@ impl Worker {
                 }
             }
             i.on_air = now;
+            i.set_tally(now, self.preview == Some(i.id));
         }
     }
 

@@ -52,11 +52,18 @@ struct State {
 pub(crate) struct Sink {
     state: Mutex<State>,
     stop: AtomicBool,
+    program: AtomicBool,
+    preview: AtomicBool,
 }
 
 impl Sink {
     pub fn stopped(&self) -> bool {
         self.stop.load(Relaxed)
+    }
+
+    /// (à l'antenne, en aperçu)
+    pub fn tally(&self) -> (bool, bool) {
+        (self.program.load(Relaxed), self.preview.load(Relaxed))
     }
 
     pub fn signal(&self, signal: Signal) {
@@ -164,6 +171,8 @@ impl Live {
                 window: (Instant::now(), 0),
             }),
             stop: AtomicBool::new(false),
+            program: AtomicBool::new(false),
+            preview: AtomicBool::new(false),
         });
         let worker = sink.clone();
         let spawned = std::thread::Builder::new().name("capture".into()).spawn(move || run(&spec, &worker));
@@ -181,6 +190,12 @@ impl Live {
             s.status.fps = 0.0;
         }
         s.queue.pop_front()
+    }
+
+    /// Prévient la source, si elle sait l'afficher (voyant d'une caméra NDI).
+    pub fn set_tally(&self, program: bool, preview: bool) {
+        self.sink.program.store(program, Relaxed);
+        self.sink.preview.store(preview, Relaxed);
     }
 
     pub fn status(&self) -> LiveStatus {
