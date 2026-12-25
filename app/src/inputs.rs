@@ -9,7 +9,7 @@ use crate::textures::Textures;
 use crate::theme;
 use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind, vec2};
 use rl_engine::{
-    Command, Engine, InputId, InputInfo, ListStatus, LiveStatus, MediaInfo, MediaKind, Phase, Signal,
+    Command, Driver, Engine, InputId, InputInfo, ListStatus, LiveStatus, MediaInfo, MediaKind, Phase, Signal,
     Snapshot, SourceSpec, Status,
 };
 
@@ -18,6 +18,7 @@ enum Action {
     Select,
     Tune,
     Replace,
+    Reload,
     Remove,
 }
 
@@ -82,11 +83,12 @@ pub fn show(
                 match tile(ui, engine, n + 1, &item.name, info, snap, textures) {
                     Some(Action::Remove) => removed = Some(item.id),
                     Some(Action::Replace) if info.live.is_some() => {
-                        let kind = match &item.spec {
-                            SourceSpec::Capture(c) => Live::of(c.driver),
-                            _ => Live::Device,
-                        };
-                        capture.open(ui.ctx(), kind, Some(item.id));
+                        if let SourceSpec::Capture(c) = &item.spec {
+                            capture.open(ui.ctx(), Live::of(c.driver), Some((item.id, c)));
+                        }
+                    }
+                    Some(Action::Reload) => {
+                        engine.send(Command::Replace(item.id, item.spec.clone()));
                     }
                     Some(Action::Replace) => files.replace(ui.ctx(), item.id),
                     Some(Action::Tune) => {
@@ -242,12 +244,15 @@ fn tile(
             action = Some(Action::Tune);
         }
         let change = if input.live.is_some() {
-            t("Changer d'appareil ou de format…", "Change device or format…")
+            t("Changer de source ou de format…", "Change source or format…")
         } else {
             t("Changer de fichier…", "Change file…")
         };
         if (input.media.is_some() || input.live.is_some()) && ui.button(change).clicked() {
             action = Some(Action::Replace);
+        }
+        if is_page(&input.spec) && ui.button(t("Recharger la page", "Reload page")).clicked() {
+            action = Some(Action::Reload);
         }
         // Retirer ce qui est à l'antenne donnerait du noir : jamais par mégarde.
         let button = egui::Button::new(t("Retirer", "Remove"));
@@ -257,6 +262,10 @@ fn tile(
         }
     });
     action
+}
+
+fn is_page(spec: &SourceSpec) -> bool {
+    matches!(spec, SourceSpec::Capture(c) if c.driver == Driver::Web)
 }
 
 /// Pied d'une playlist : où elle en est, et de quoi en changer.
@@ -309,11 +318,16 @@ fn live_footer(ui: &mut egui::Ui, id: InputId, live: &LiveStatus, rect: Rect) {
                 .into(),
         ),
         Signal::Lost(e) => {
-            (theme::WARN, t("Débranché, nouvel essai…", "Unplugged, retrying…").into(), e.clone())
+            (theme::WARN, t("Injoignable, nouvel essai…", "Unreachable, retrying…").into(), e.clone())
         }
         Signal::Live => (
             theme::PREVIEW,
-            format!("{}×{}  {:.1} {}", live.width, live.height, live.fps, t("i/s", "fps")),
+            // Une page immobile n'a pas de cadence.
+            if live.fps == 0.0 {
+                format!("{}×{}", live.width, live.height)
+            } else {
+                format!("{}×{}  {:.1} {}", live.width, live.height, live.fps, t("i/s", "fps"))
+            },
             if live.interlaced {
                 t("Entrelacé, converti", "Interlaced, converted").into()
             } else {

@@ -1,5 +1,14 @@
 # Journal des versions
 
+## 0.3.6
+
+Page web.
+
+- Une page web ou un fichier .html comme source, fond transparent compris : scores, alertes, chat, titres
+- Utilise Edge ou Chrome déjà installé, en arrière-plan : le logiciel ne grossit pas
+- Taille au choix, « Recharger la page » au clic droit
+- Le son des pages viendra avec le mélangeur audio (0.4)
+
 ## 0.3.5
 
 Playlists et diaporamas.

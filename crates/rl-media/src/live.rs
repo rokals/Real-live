@@ -54,6 +54,7 @@ pub(crate) struct Sink {
     stop: AtomicBool,
     program: AtomicBool,
     preview: AtomicBool,
+    only_changes: AtomicBool,
 }
 
 impl Sink {
@@ -64,6 +65,11 @@ impl Sink {
     /// (à l'antenne, en aperçu)
     pub fn tally(&self) -> (bool, bool) {
         (self.program.load(Relaxed), self.preview.load(Relaxed))
+    }
+
+    /// La source n'envoie une image que lorsqu'elle change : son silence est normal.
+    pub fn only_changes(&self) {
+        self.only_changes.store(true, Relaxed);
     }
 
     pub fn signal(&self, signal: Signal) {
@@ -173,6 +179,7 @@ impl Live {
             stop: AtomicBool::new(false),
             program: AtomicBool::new(false),
             preview: AtomicBool::new(false),
+            only_changes: AtomicBool::new(false),
         });
         let worker = sink.clone();
         let spawned = std::thread::Builder::new().name("capture".into()).spawn(move || run(&spec, &worker));
@@ -186,7 +193,9 @@ impl Live {
     pub fn advance(&mut self) -> Option<VideoFrame> {
         let mut s = self.sink.state.lock().unwrap();
         if s.status.signal == Signal::Live && s.last.is_some_and(|t| t.elapsed() > SILENCE) {
-            s.status.signal = Signal::Silent;
+            if !self.sink.only_changes.load(Relaxed) {
+                s.status.signal = Signal::Silent;
+            }
             s.status.fps = 0.0;
         }
         s.queue.pop_front()

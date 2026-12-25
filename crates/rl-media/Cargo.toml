@@ -7,9 +7,12 @@ edition.workspace = true
 rl-aja.workspace = true
 rl-core.workspace = true
 rl-gpu.workspace = true
+base64 = "0.23"
 libloading = "0.8"
 log.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "device", "filter", "format", "software-scaling"] }
 
 [dev-dependencies]

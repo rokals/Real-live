@@ -35,7 +35,7 @@ Règles valables pour toutes les versions :
 - [x] **0.3.3** NDI en réception : découverte sur le réseau, alpha, tally
 - [x] **0.3.4** Capture d'écran et de fenêtre, flux réseau (SRT, RTMP, RTSP, HLS)
 - [x] **0.3.5** Diaporamas, playlists
-- [ ] **0.3.6** Page web comme source
+- [x] **0.3.6** Page web comme source
 
 ## Phase 4 — Audio (0.4.x)
 

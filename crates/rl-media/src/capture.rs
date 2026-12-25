@@ -3,7 +3,7 @@
 //! s'annonce comme une source vidéo ordinaire.
 #![allow(clippy::unnecessary_cast)] // Le type des constantes de FFmpeg change selon le système.
 use crate::live::{Intake, Sink};
-use crate::{aja, decklink, ndi, screen};
+use crate::{aja, decklink, ndi, screen, web};
 use ffmpeg_next::{Dictionary, Packet, codec, ffi, format, frame, media};
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -25,6 +25,8 @@ pub enum Driver {
     Network,
     /// Écran ou fenêtre de cette machine.
     Screen,
+    /// Page web, à la taille donnée par `mode`.
+    Web,
     /// Générateur interne, pour les tests.
     Test,
 }
@@ -67,11 +69,11 @@ pub struct CaptureSpec {
     pub mode: Option<CaptureMode>,
 }
 
-/// Sert au journal : l'adresse d'un flux contient souvent une clé ou un mot de
+/// Sert au journal : l'adresse d'un flux ou d'une page contient souvent une clé ou un mot de
 /// passe, elle n'y figure donc jamais.
 impl std::fmt::Debug for CaptureSpec {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let id = if self.driver == Driver::Network { "…" } else { &self.id };
+        let id = if matches!(self.driver, Driver::Network | Driver::Web) { "…" } else { &self.id };
         write!(f, "{:?} « {} » ({id}) {:?}", self.driver, self.name, self.mode)
     }
 }
@@ -138,7 +140,9 @@ pub fn modes(device: &CaptureDevice) -> Vec<CaptureMode> {
         Driver::System => {}
         Driver::DeckLink => return decklink::modes(device),
         // Ici le format est toujours celui du signal.
-        Driver::Aja | Driver::Ndi | Driver::Network | Driver::Screen | Driver::Test => return Vec::new(),
+        Driver::Aja | Driver::Ndi | Driver::Network | Driver::Screen | Driver::Web | Driver::Test => {
+            return Vec::new();
+        }
     }
     let _one = LISTING.lock().unwrap();
     LINES.lock().unwrap().clear();
@@ -358,6 +362,7 @@ pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
         Driver::DeckLink => return decklink::read(spec, sink),
         Driver::Aja => return aja::read(spec, sink),
         Driver::Ndi => return ndi::read(spec, sink),
+        Driver::Web => return web::read(spec, sink),
         Driver::Test => open(Some(c"lavfi"), &spec.id, Dictionary::new(), None),
         Driver::Screen => {
             let (kind, url, options) = screen::source(&spec.id)?;

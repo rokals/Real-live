@@ -1,4 +1,5 @@
-//! Choix d'une source en direct : carte, webcam, NDI, écran ou flux réseau.
+//! Choix d'une source en direct : carte, webcam, NDI, écran, flux réseau
+//! ou page web.
 use crate::i18n::t;
 use crate::session::Session;
 use crate::theme;
@@ -15,16 +16,18 @@ pub enum Live {
     Device,
     Screen,
     Network,
+    Web,
 }
 
 impl Live {
-    pub const ALL: [Self; 3] = [Self::Device, Self::Screen, Self::Network];
+    pub const ALL: [Self; 4] = [Self::Device, Self::Screen, Self::Network, Self::Web];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Device => t("Capture (carte, webcam, NDI)", "Capture (card, webcam, NDI)"),
             Self::Screen => t("Écran ou fenêtre", "Screen or window"),
             Self::Network => t("Flux réseau (SRT, RTMP, RTSP)", "Network stream (SRT, RTMP, RTSP)"),
+            Self::Web => t("Page web", "Web page"),
         }
     }
 
@@ -32,6 +35,7 @@ impl Live {
         match driver {
             Driver::Screen => Self::Screen,
             Driver::Network => Self::Network,
+            Driver::Web => Self::Web,
             _ => Self::Device,
         }
     }
@@ -43,9 +47,33 @@ fn is_stream(url: &str) -> bool {
     url.split_once("://").is_some_and(|(s, rest)| SCHEMES.contains(&s) && !rest.is_empty())
 }
 
-/// Nom court d'un flux. Jamais l'adresse entière : elle porte souvent une clé.
+/// Adresse complète d'une page, d'après ce qui est tapé ou un fichier local.
+fn page_url(text: &str) -> Option<String> {
+    let path = std::path::Path::new(text);
+    if path.is_absolute() && path.is_file() {
+        let mut url = String::from(if text.starts_with('/') { "file://" } else { "file:///" });
+        for c in text.replace('\\', "/").chars() {
+            match c {
+                ' ' | '#' | '%' | '?' => url += &format!("%{:02X}", c as u32),
+                c => url.push(c),
+            }
+        }
+        return Some(url);
+    }
+    match text.split_once("://") {
+        Some(("http" | "https" | "file", rest)) => (!rest.is_empty()).then(|| text.to_string()),
+        Some(_) => None,
+        // « exemple.fr/page » tapé à la main.
+        None => (text.contains('.') && !text.contains([' ', '\\'])).then(|| format!("https://{text}")),
+    }
+}
+
+/// Nom court d'un flux ou d'une page. Jamais l'adresse entière : elle porte souvent une clé.
 fn stream_name(url: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    if scheme == "file" {
+        return rest.rsplit('/').next().unwrap_or(rest).replace("%20", " ");
+    }
     let host = rest.split(['/', '?']).next().unwrap_or(rest);
     let host = host.rsplit('@').next().unwrap_or(host);
     format!("{} {host}", scheme.to_uppercase()).trim().to_string()
@@ -56,6 +84,8 @@ pub struct CaptureDialog {
     open: bool,
     kind: Live,
     url: String,
+    /// Taille de la page web.
+    size: (u32, u32),
     /// Entrée dont on change la source ; sinon on en ajoute une.
     replacing: Option<InputId>,
     devices: Vec<CaptureDevice>,
@@ -81,12 +111,22 @@ fn background<T: Send + 'static>(
 }
 
 impl CaptureDialog {
-    pub fn open(&mut self, ctx: &egui::Context, kind: Live, replacing: Option<InputId>) {
-        *self = Self { open: true, kind, replacing, ..Default::default() };
+    pub fn open(&mut self, ctx: &egui::Context, kind: Live, replacing: Option<(InputId, &CaptureSpec)>) {
+        let old = replacing.map(|r| r.1);
+        let size = old.and_then(|o| o.mode.as_ref()).map_or((1920, 1080), |m| (m.width, m.height));
+        let url = old.filter(|_| matches!(kind, Live::Network | Live::Web)).map(|o| o.id.clone());
+        *self = Self {
+            open: true,
+            kind,
+            size,
+            replacing: replacing.map(|r| r.0),
+            url: url.unwrap_or_default(),
+            ..Default::default()
+        };
         self.listing = match kind {
             Live::Device => background(ctx, media::devices),
             Live::Screen => background(ctx, media::screens),
-            Live::Network => None,
+            Live::Network | Live::Web => None,
         };
     }
 
@@ -112,6 +152,7 @@ impl CaptureDialog {
                 ui.set_width(440.0);
                 match self.kind {
                     Live::Network => self.address(ui),
+                    Live::Web => self.page(ui),
                     _ => self.device_list(ui, session),
                 }
                 if self.chosen.is_some() {
@@ -132,6 +173,50 @@ impl CaptureDialog {
                 }
             });
         self.open = open && !done;
+    }
+
+    fn page(&mut self, ui: &mut egui::Ui) {
+        if media::browser().is_none() {
+            let missing = t(
+                "Il faut Edge, Chrome ou Chromium sur cette machine.",
+                "This needs Edge, Chrome or Chromium on this machine.",
+            );
+            ui.colored_label(theme::WARN, missing);
+            return;
+        }
+        ui.label(t("Adresse de la page, ou fichier .html", "Page address, or .html file"));
+        let hint = "https://exemple.fr/score";
+        let r =
+            ui.add(egui::TextEdit::singleline(&mut self.url).desired_width(f32::INFINITY).hint_text(hint));
+        if self.url.is_empty() && !r.has_focus() {
+            r.request_focus();
+        }
+        ui.horizontal(|ui| {
+            ui.label(t("Taille", "Size"));
+            ui.add(egui::DragValue::new(&mut self.size.0).range(16..=3840));
+            ui.label("×");
+            ui.add(egui::DragValue::new(&mut self.size.1).range(16..=2160));
+            for (label, size) in [("1080p", (1920, 1080)), ("720p", (1280, 720))] {
+                if ui.selectable_label(self.size == size, label).clicked() {
+                    self.size = size;
+                }
+            }
+        });
+        let url = page_url(self.url.trim());
+        if url.is_none() && !self.url.trim().is_empty() {
+            ui.colored_label(
+                theme::WARN,
+                t("Adresse incomplète ou non reconnue.", "Incomplete or unknown address."),
+            );
+        }
+        self.chosen = url.map(|url| CaptureDevice { driver: Driver::Web, name: stream_name(&url), id: url });
+        ui.colored_label(
+            theme::MUTED,
+            t(
+                "Un fond transparent le reste : idéal pour un score, des alertes ou un chat. Sans le son pour l'instant.",
+                "A transparent background stays transparent: great for scores, alerts or chat. No sound for now.",
+            ),
+        );
     }
 
     fn address(&mut self, ui: &mut egui::Ui) {
@@ -172,7 +257,11 @@ impl CaptureDialog {
             });
             let busy = self.listing.is_some();
             if ui.add_enabled(!busy, egui::Button::new(t("Actualiser", "Refresh"))).clicked() {
-                self.open(ui.ctx(), self.kind, self.replacing);
+                self.listing = background(ui.ctx(), media::devices);
+                if self.kind == Live::Screen {
+                    self.listing = background(ui.ctx(), media::screens);
+                }
+                (self.devices, self.chosen) = (Vec::new(), None);
             }
             if busy {
                 ui.spinner();
@@ -264,6 +353,11 @@ impl CaptureDialog {
 
     fn confirm(&mut self, engine: &Engine, session: &mut Session) {
         let Some(device) = self.chosen.take() else { return };
+        if self.kind == Live::Web {
+            let (width, height) = self.size;
+            self.mode =
+                Some(CaptureMode { width, height, fps: 60.0, format: "page".into(), compressed: false });
+        }
         let spec = SourceSpec::Capture(CaptureSpec { mode: self.mode.take(), ..device.into() });
         match self.replacing {
             Some(id) => session.replace(engine, id, spec),
@@ -284,6 +378,19 @@ mod tests {
         assert_eq!(stream_name("rtmp://a.tv/live/cle-secrete"), "RTMP a.tv");
         assert_eq!(stream_name("rtsp://moi:motdepasse@10.0.0.4:554/cam"), "RTSP 10.0.0.4:554");
         assert_eq!(stream_name("srt://10.0.0.4:9000?passphrase=secret"), "SRT 10.0.0.4:9000");
+    }
+
+    #[test]
+    fn page_addresses_are_completed() {
+        assert_eq!(page_url("exemple.fr/score").as_deref(), Some("https://exemple.fr/score"));
+        assert_eq!(page_url("http://10.0.0.4:3000").as_deref(), Some("http://10.0.0.4:3000"));
+        assert!(page_url("bonjour").is_none() && page_url("chrome://settings").is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mon score #1.html");
+        std::fs::write(&file, "x").unwrap();
+        let url = page_url(file.to_str().unwrap()).unwrap();
+        assert!(url.starts_with("file:///") && url.ends_with("/mon%20score%20%231.html"), "{url}");
+        assert_eq!(stream_name("file:///C:/titres/mon%20score.html"), "mon score.html");
     }
 
     #[test]
