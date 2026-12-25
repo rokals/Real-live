@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+rl-aja.workspace = true
 rl-core.workspace = true
 rl-gpu.workspace = true
 log.workspace = true

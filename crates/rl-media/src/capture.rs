@@ -2,8 +2,8 @@
 //! Couvre les clés et boîtiers USB, les webcams et toute carte dont le pilote
 //! s'annonce comme une source vidéo ordinaire.
 #![allow(clippy::unnecessary_cast)] // Le type des constantes de FFmpeg change selon le système.
-use crate::decklink;
 use crate::live::{Intake, Sink};
+use crate::{aja, decklink};
 use ffmpeg_next::{Dictionary, Packet, codec, ffi, format, frame, media};
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -17,6 +17,8 @@ pub enum Driver {
     System,
     /// Carte Blackmagic, par son interface native.
     DeckLink,
+    /// Carte AJA, par son SDK.
+    Aja,
     /// Générateur interne, pour les tests.
     Test,
 }
@@ -77,6 +79,7 @@ const SYSTEM: &CStr = if cfg!(windows) {
 pub fn devices() -> Vec<CaptureDevice> {
     let mut list = decklink::devices();
     let native = !list.is_empty();
+    list.extend(aja::devices());
     // SAFETY: FFmpeg alloue la liste, on la lit puis on la lui rend.
     unsafe {
         let format = ffi::av_find_input_format(SYSTEM.as_ptr());
@@ -117,7 +120,8 @@ pub fn modes(device: &CaptureDevice) -> Vec<CaptureMode> {
     match device.driver {
         Driver::System => {}
         Driver::DeckLink => return decklink::modes(device),
-        Driver::Test => return Vec::new(),
+        // Le format AJA est toujours lu sur le signal.
+        Driver::Aja | Driver::Test => return Vec::new(),
     }
     let _one = LISTING.lock().unwrap();
     LINES.lock().unwrap().clear();
@@ -276,6 +280,7 @@ pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
     let error = |e: ffmpeg_next::Error| e.to_string();
     let input = match spec.driver {
         Driver::DeckLink => return decklink::read(spec, sink),
+        Driver::Aja => return aja::read(spec, sink),
         Driver::Test => open(c"lavfi", &spec.id, Dictionary::new()),
         Driver::System => {
             let device = CaptureDevice { driver: spec.driver, id: spec.id.clone(), name: spec.name.clone() };

@@ -59,7 +59,7 @@ impl Sink {
         self.stop.load(Relaxed)
     }
 
-    fn signal(&self, signal: Signal) {
+    pub fn signal(&self, signal: Signal) {
         self.state.lock().unwrap().status.signal = signal;
     }
 

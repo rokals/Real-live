@@ -1,0 +1,167 @@
+//! Entrées des cartes AJA (KONA, Io, Corvid, T-TAP Pro…). Le pilote AJA doit
+//! être installé sur la machine ; sans lui, la liste est vide.
+
+/// Une entrée physique d'une carte.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Port {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct Info {
+    pub width: i32,
+    pub height: i32,
+    pub stride: i32,
+    interlaced: i32,
+    top_first: i32,
+}
+
+impl Info {
+    /// `Some(true)` : entrelacé, trame du haut en premier.
+    pub fn top_first(&self) -> Option<bool> {
+        (self.interlaced != 0).then_some(self.top_first != 0)
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.stride.max(0) as usize * self.height.max(0) as usize
+    }
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    /// La carte va bien, mais rien n'arrive sur cette entrée.
+    NoSignal,
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Read {
+    Frame,
+    Nothing,
+    /// Signal changé ou perdu : rouvrir.
+    Changed,
+}
+
+#[cfg(aja)]
+mod native {
+    use super::*;
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+
+    unsafe extern "C" {
+        fn rl_aja_list(found: extern "C" fn(*mut c_void, *const c_char, *const c_char), context: *mut c_void);
+        fn rl_aja_open(id: *const c_char, silent: *mut c_int, error: *mut c_char, size: c_int)
+        -> *mut c_void;
+        fn rl_aja_info(capture: *mut c_void, out: *mut Info);
+        fn rl_aja_read(capture: *mut c_void, to: *mut u8, size: c_int) -> c_int;
+        fn rl_aja_close(capture: *mut c_void);
+    }
+
+    pub const SUPPORTED: bool = true;
+
+    pub fn ports() -> Vec<Port> {
+        extern "C" fn found(context: *mut c_void, id: *const c_char, name: *const c_char) {
+            // SAFETY: `context` est la liste ci-dessous, les textes sont valides pendant l'appel.
+            unsafe {
+                let list = &mut *(context as *mut Vec<Port>);
+                let text = |p| CStr::from_ptr(p).to_string_lossy().into_owned();
+                list.push(Port { id: text(id), name: text(name) });
+            }
+        }
+        let mut list: Vec<Port> = Vec::new();
+        // SAFETY: la liste vit pendant tout l'appel.
+        unsafe { rl_aja_list(found, &raw mut list as *mut c_void) };
+        list
+    }
+
+    pub struct Capture(*mut c_void);
+
+    // SAFETY: un seul fil à la fois s'en sert, ce que garantit `&mut`.
+    unsafe impl Send for Capture {}
+
+    impl Capture {
+        pub fn open(id: &str) -> Result<Self, OpenError> {
+            let id = CString::new(id).map_err(|e| OpenError::Failed(e.to_string()))?;
+            let mut error = [0 as c_char; 256];
+            let mut silent = 0;
+            // SAFETY: tampons valides et bornés, toujours terminés par un zéro.
+            unsafe {
+                let c = rl_aja_open(id.as_ptr(), &mut silent, error.as_mut_ptr(), error.len() as c_int);
+                match (c.is_null(), silent) {
+                    (false, _) => Ok(Self(c)),
+                    (true, 0) => {
+                        Err(OpenError::Failed(CStr::from_ptr(error.as_ptr()).to_string_lossy().into_owned()))
+                    }
+                    _ => Err(OpenError::NoSignal),
+                }
+            }
+        }
+
+        pub fn info(&self) -> Info {
+            let mut info = Info::default();
+            // SAFETY: capture ouverte.
+            unsafe { rl_aja_info(self.0, &mut info) };
+            info
+        }
+
+        /// `to` doit faire exactement `info().bytes()`.
+        pub fn read(&mut self, to: &mut [u8]) -> Read {
+            // SAFETY: le tampon et sa taille vont ensemble.
+            match unsafe { rl_aja_read(self.0, to.as_mut_ptr(), to.len() as c_int) } {
+                1 => Read::Frame,
+                0 => Read::Nothing,
+                _ => Read::Changed,
+            }
+        }
+    }
+
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            // SAFETY: fermée une seule fois.
+            unsafe { rl_aja_close(self.0) };
+        }
+    }
+}
+
+#[cfg(not(aja))]
+mod native {
+    use super::*;
+
+    pub const SUPPORTED: bool = false;
+
+    pub fn ports() -> Vec<Port> {
+        Vec::new()
+    }
+
+    pub struct Capture(());
+
+    impl Capture {
+        pub fn open(_: &str) -> Result<Self, OpenError> {
+            Err(OpenError::Failed("version construite sans AJA".into()))
+        }
+
+        pub fn info(&self) -> Info {
+            Info::default()
+        }
+
+        pub fn read(&mut self, _: &mut [u8]) -> Read {
+            Read::Changed
+        }
+    }
+}
+
+pub use native::{Capture, SUPPORTED, ports};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sans carte ni pilote, tout doit répondre proprement.
+    #[test]
+    fn no_card_is_not_an_error() {
+        eprintln!("AJA inclus : {SUPPORTED}, entrées : {:?}", ports());
+        assert!(matches!(Capture::open("absente/1"), Err(OpenError::Failed(_))));
+        assert!(matches!(Capture::open("nimporte"), Err(OpenError::Failed(_))));
+    }
+}

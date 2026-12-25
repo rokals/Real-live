@@ -53,4 +53,4 @@ Projet développé avec l'aide de Claude (Anthropic).
 
 Real-Live utilise [FFmpeg](https://ffmpeg.org), sous licence LGPL, en bibliothèques séparées.
 Les cartes Blackmagic sont pilotées par le SDK DeckLink (© Blackmagic Design), via le
-pilote installé sur la machine.
+pilote installé sur la machine. Les cartes AJA utilisent [libajantv2](https://github.com/aja-video/libajantv2) (licence MIT).

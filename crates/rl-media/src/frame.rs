@@ -98,3 +98,36 @@ pub(crate) fn matrix(space: color::Space, width: u32, height: u32) -> Matrix {
         _ => Matrix::Bt601,
     }
 }
+
+/// Image brute sortie d'une carte SDI ou HDMI, en UYVY ou BGRX.
+/// `top_first` : présent si le signal est entrelacé.
+pub(crate) fn from_card(
+    format: Pixel,
+    (width, height): (u32, u32),
+    pixels: &[u8],
+    pitch: usize,
+    top_first: Option<bool>,
+) -> Option<frame::Video> {
+    let row = width as usize * if format == Pixel::UYVY422 { 2 } else { 4 };
+    if row == 0 || row > pitch || pixels.len() < pitch * height as usize {
+        return None;
+    }
+    let mut out = frame::Video::new(format, width, height);
+    let stride = out.stride(0);
+    for (to, from) in out.data_mut(0).chunks_mut(stride).zip(pixels.chunks(pitch)) {
+        to[..row].copy_from_slice(&from[..row]);
+    }
+    out.set_color_space(if height >= 720 { color::Space::BT709 } else { color::Space::SMPTE170M });
+    if let Some(top) = top_first {
+        // SAFETY: image que l'on vient de créer.
+        #[allow(clippy::unnecessary_cast)] // Le type de la constante change selon le système.
+        unsafe {
+            let flags = &mut (*out.as_mut_ptr()).flags;
+            *flags |= ffmpeg_next::ffi::AV_FRAME_FLAG_INTERLACED as std::ffi::c_int;
+            if top {
+                *flags |= ffmpeg_next::ffi::AV_FRAME_FLAG_TOP_FIELD_FIRST as std::ffi::c_int;
+            }
+        }
+    }
+    Some(out)
+}

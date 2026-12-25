@@ -7,7 +7,7 @@
 use crate::capture::{CaptureDevice, CaptureMode, CaptureSpec, Driver};
 use crate::live::{Intake, Sink};
 use ffmpeg_next::format::Pixel;
-use ffmpeg_next::{color, ffi, frame};
+use ffmpeg_next::frame;
 use std::ffi::{c_long, c_ulong, c_void};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
@@ -545,29 +545,8 @@ fn to_frame(shot: &Shot) -> Option<frame::Video> {
         BGRA => Pixel::BGRZ,
         _ => return None,
     };
-    let mut out = frame::Video::new(format, shot.format.width, shot.format.height);
-    let row = shot.format.width as usize * if shot.layout == UYVY { 2 } else { 4 };
-    let stride = out.stride(0);
-    if row > shot.stride || row > stride {
-        return None;
-    }
-    for (to, from) in out.data_mut(0).chunks_mut(stride).zip(shot.pixels.chunks(shot.stride)) {
-        to[..row].copy_from_slice(&from[..row]);
-    }
-    let hd = shot.format.height >= 720;
-    out.set_color_space(if hd { color::Space::BT709 } else { color::Space::SMPTE170M });
-    if let Some(top) = shot.format.top_first {
-        // SAFETY: image que l'on vient de créer.
-        #[allow(clippy::unnecessary_cast)]
-        unsafe {
-            let flags = &mut (*out.as_mut_ptr()).flags;
-            *flags |= ffi::AV_FRAME_FLAG_INTERLACED as std::ffi::c_int;
-            if top {
-                *flags |= ffi::AV_FRAME_FLAG_TOP_FIELD_FIRST as std::ffi::c_int;
-            }
-        }
-    }
-    Some(out)
+    let Format { width, height, top_first, .. } = shot.format;
+    crate::frame::from_card(format, (width, height), &shot.pixels, shot.stride, top_first)
 }
 
 pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
