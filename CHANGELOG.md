@@ -1,5 +1,9 @@
 # Journal des versions
 
+## 0.1.3
+
+- Fonctionne sur un Windows neuf, sans installer les composants Visual C++
+
 ## 0.1.2
 
 Fin de la phase 1 : on mesure et on règle.

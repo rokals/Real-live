@@ -15,6 +15,7 @@ Règles valables pour toutes les versions :
 - [x] **0.1.0** Horloge sans dérive, compositeur GPU, mire et couleurs, coupe franche, releases et mise à jour intégrée
 - [x] **0.1.1** Lecture de vidéos (FFmpeg) : lecture, pause, boucle, déplacement, glisser-déposer
 - [x] **0.1.2** Budget mémoire réglable, décodage matériel, panneau de mesures
+- [x] **0.1.3** Archive Windows autonome
 
 ## Phase 2 — Mixage (0.2.x)
 
