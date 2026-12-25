@@ -13,6 +13,29 @@ const DEVICE: (ffi::AVHWDeviceType, ffi::AVPixelFormat) =
 const DEVICE: (ffi::AVHWDeviceType, ffi::AVPixelFormat) =
     (ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI, ffi::AVPixelFormat::AV_PIX_FMT_VAAPI);
 
+/// Bibliothèques du système que FFmpeg charge pour parler à la carte.
+#[cfg(all(unix, not(target_os = "macos")))]
+const LIBRARIES: &[&str] = &["libva.so.2", "libva-drm.so.2", "libva-x11.so.2", "libdrm.so.2", "libX11.so.6"];
+
+/// Le FFmpeg livré arrête tout le processus si l'une d'elles manque, au lieu
+/// de renvoyer une erreur : on s'assure donc avant qu'elles sont là.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn libraries_present() -> bool {
+    // SAFETY: bibliothèques système, dont l'initialisation est sans effet de bord.
+    match LIBRARIES.iter().find(|l| unsafe { libloading::Library::new(l) }.is_err()) {
+        Some(missing) => {
+            log::info!("décodage matériel indisponible : {missing} absente");
+            false
+        }
+        None => true,
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn libraries_present() -> bool {
+    true
+}
+
 /// Prépare un contexte pas encore ouvert. Faux si le matériel ne convient pas.
 ///
 /// # Safety
@@ -20,7 +43,7 @@ const DEVICE: (ffi::AVHWDeviceType, ffi::AVPixelFormat) =
 pub(crate) unsafe fn attach(context: *mut ffi::AVCodecContext) -> bool {
     unsafe {
         let codec = ffi::avcodec_find_decoder((*context).codec_id);
-        if codec.is_null() || !supported(codec) {
+        if codec.is_null() || !supported(codec) || !libraries_present() {
             return false;
         }
         let mut device = ptr::null_mut();

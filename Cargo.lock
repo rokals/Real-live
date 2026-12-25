@@ -3061,6 +3061,7 @@ name = "rl-media"
 version = "0.1.2"
 dependencies = [
  "ffmpeg-next",
+ "libloading",
  "log",
  "rl-core",
  "rl-gpu",
