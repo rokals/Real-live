@@ -18,7 +18,7 @@ fn main() {
         e.send(Command::Play(*id, true));
     }
     // La première est à l'antenne : c'est le rendu pleine résolution qui coûte.
-    e.send(Command::Cut(ids.first().copied()));
+    e.send(Command::CutTo(ids.first().copied()));
     let start = Instant::now();
     let ram = || memory_stats::memory_stats().map_or(0, |m| m.physical_mem >> 20);
     while start.elapsed() < Duration::from_secs(seconds) {

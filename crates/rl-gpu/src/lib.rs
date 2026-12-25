@@ -5,6 +5,6 @@ mod compositor;
 mod headless;
 mod source;
 
-pub use compositor::{Compositor, Draw, Fill, Rect, Target, fit};
+pub use compositor::{Adjust, Compositor, Draw, Fill, Frame, Key, Rect, Target, fit};
 pub use headless::{headless_device, read_rgba};
 pub use source::{Matrix, PixelLayout, Plane, SourceTexture, VideoImage};

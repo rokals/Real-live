@@ -17,7 +17,7 @@ fn cut_format_change_and_remove() {
     let e = Engine::start(device.clone(), queue.clone(), small, || {});
     let red = e.add(SourceSpec::Color([255, 0, 0]));
     let bars = e.add(SourceSpec::Bars);
-    e.send(Command::Cut(Some(red)));
+    e.send(Command::CutTo(Some(red)));
     wait_for(&e, "entrées", |s| s.inputs.len() == 2 && s.program == Some(red));
     let frames = e.snapshot().stats.frames;
     wait_for(&e, "rendu", |s| s.stats.frames > frames + 2);
@@ -25,7 +25,7 @@ fn cut_format_change_and_remove() {
     assert_eq!(px[..4], [255, 0, 0, 255]);
 
     // Une entrée inconnue ne doit pas couper l'antenne.
-    e.send(Command::Cut(Some(InputId(99))));
+    e.send(Command::CutTo(Some(InputId(99))));
     e.send(Command::SetFormat(VideoFormat::new(640, 360, 25, 1)));
     wait_for(&e, "format", |s| s.format.width == 640);
     assert_eq!(e.snapshot().program, Some(red));
@@ -56,7 +56,7 @@ fn video_plays_on_air_and_pauses_off_air() {
     wait_for(&e, "ouverture", |s| media(s).is_some_and(|m| m.phase == Phase::Ready));
     assert!(!media(&e.snapshot()).unwrap().playing);
 
-    e.send(Command::Cut(Some(video)));
+    e.send(Command::CutTo(Some(video)));
     let t = Instant::now();
     wait_for(&e, "lecture", |s| media(s).is_some_and(|m| m.position >= 1.0));
     // Temps réel : ni accéléré, ni ralenti (large tolérance pour la CI).
@@ -70,7 +70,7 @@ fn video_plays_on_air_and_pauses_off_air() {
     // 4/3 dans du 16/9 : bandes noires sur les côtés.
     assert_eq!(at(5, 90), [0, 0, 0]);
 
-    e.send(Command::Cut(None));
+    e.send(Command::CutTo(None));
     wait_for(&e, "pause", |s| media(s).is_some_and(|m| !m.playing));
     e.send(Command::Remove(video));
     wait_for(&e, "mémoire rendue", |s| s.inputs.is_empty() && s.stats.buffered == 0);
@@ -94,7 +94,7 @@ fn no_leak_when_inputs_come_and_go() {
     let mut warm = 0;
     for round in 0..60 {
         let id = e.add(SourceSpec::File(path.clone()));
-        e.send(Command::Cut(Some(id)));
+        e.send(Command::CutTo(Some(id)));
         wait_for(&e, "lecture", |s| {
             s.inputs.first().and_then(|i| i.media.as_ref()).is_some_and(|m| m.position > 0.0)
         });

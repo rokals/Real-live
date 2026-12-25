@@ -3,8 +3,12 @@
 mod app;
 mod i18n;
 mod icons;
+mod inputs;
 mod logs;
+mod mixer;
+mod session;
 mod settings;
+mod textures;
 mod theme;
 mod update;
 

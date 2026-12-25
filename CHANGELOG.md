@@ -1,5 +1,16 @@
 # Journal des versions
 
+## 0.2.0
+
+Un vrai mélangeur.
+
+- Aperçu et programme côte à côte : un clic prépare, un double-clic envoie à l'antenne
+- Coupe (barre d'espace), fondu à durée réglable (Entrée), barre de transition à la main
+- Fondu au noir général, l'aperçu restant visible pour préparer la suite
+- Voyants : rouge pour tout ce qui est à l'antenne, vert pour l'aperçu
+- Les vidéos partent dès le début du fondu et s'arrêtent une fois sorties
+- Impossible de retirer par mégarde une entrée à l'antenne
+
 ## 0.1.4
 
 - Images, vidéos et sons sont enfin distingués, d'après leur contenu et non leur extension

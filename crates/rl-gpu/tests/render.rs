@@ -94,3 +94,101 @@ fn bars_order() {
         near(at(i as u32 * 20 + 10, 10), e);
     }
 }
+
+const WHITE: Fill = Fill::Color([1.0; 4]);
+
+fn color(r: f32, g: f32, b: f32) -> Fill<'static> {
+    Fill::Color([r, g, b, 1.0])
+}
+
+#[test]
+fn frame_and_round_corners() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = Draw::new(WHITE, Rect { x: 0.25, y: 0.25, w: 0.5, h: 0.5 });
+    d.frame = Frame { width: 0.05, color: [255, 0, 0], radius: 0.1 };
+    let at = g.draw(200, 200, vec![d]);
+    near(at(100, 100), [255, 255, 255]);
+    near(at(100, 53), [255, 0, 0]);
+    near(at(147, 100), [255, 0, 0]);
+    // Coin arrondi : le fond se voit.
+    near(at(51, 51), [0, 0, 0]);
+    near(at(100, 40), [0, 0, 0]);
+}
+
+#[test]
+fn chroma_key_removes_green_only() {
+    let Some(mut g) = gpu() else { return };
+    let key = Key::Chroma { color: [0, 177, 64], tolerance: 0.12, softness: 0.08, spill: 1.0 };
+    let mut keyed = |r: f32, gr: f32, b: f32| {
+        let mut top = Draw::new(color(r, gr, b), Rect::FULL);
+        top.key = key;
+        g.draw(8, 8, vec![Draw::new(color(0.0, 0.0, 1.0), Rect::FULL), top])(4, 4)
+    };
+    near(keyed(0.0, 177.0 / 255.0, 64.0 / 255.0), [0, 0, 255]);
+    // Fond vert mal éclairé.
+    let shade = keyed(0.0, 0.52, 0.19);
+    assert!(shade[1] < 20 && shade[2] > 235, "{shade:?}");
+    // Peau, blanc, noir et rouge restent opaques et inchangés.
+    for c in [[224, 172, 140], [255, 255, 255], [10, 10, 10], [200, 16, 46]] {
+        let [r, gr, b] = c.map(|v: u8| v as f32 / 255.0);
+        near(keyed(r, gr, b), c);
+    }
+}
+
+#[test]
+fn luma_key_removes_black() {
+    let Some(mut g) = gpu() else { return };
+    let key = Key::Luma { tolerance: 0.1, softness: 0.1 };
+    for (v, expected) in [(0.0, [0, 0, 255]), (1.0, [255, 255, 255])] {
+        let mut top = Draw::new(color(v, v, v), Rect::FULL);
+        top.key = key;
+        let at = g.draw(8, 8, vec![Draw::new(color(0.0, 0.0, 1.0), Rect::FULL), top]);
+        near(at(4, 4), expected);
+    }
+}
+
+#[test]
+fn color_adjustments() {
+    let Some(mut g) = gpu() else { return };
+    let mut with = |c: Fill<'static>, adjust: Adjust| {
+        let mut d = Draw::new(c, Rect::FULL);
+        d.adjust = adjust;
+        g.draw(8, 8, vec![d])(4, 4)
+    };
+    let n = Adjust::default();
+    near(with(color(1.0, 0.0, 0.0), Adjust { saturation: 0.0, ..n }), [54, 54, 54]);
+    near(with(color(0.5, 0.5, 0.5), Adjust { brightness: 0.2, ..n }), [179, 179, 179]);
+    near(with(color(0.75, 0.75, 0.75), Adjust { contrast: 2.0, ..n }), [255, 255, 255]);
+    near(with(color(0.25, 0.25, 0.25), Adjust { gamma: 2.0, ..n }), [128, 128, 128]);
+    // Un tour complet de teinte ne change rien.
+    near(with(color(0.8, 0.3, 0.2), Adjust { hue: 360.0, ..n }), [204, 77, 51]);
+}
+
+#[test]
+fn crop_follows_what_is_seen_after_rotation() {
+    let Some(mut g) = gpu() else { return };
+    // Haut rouge, bas vert ; tournée d'un quart de tour, le rouge passe à droite.
+    let px: Vec<u8> =
+        [[255, 0, 0, 255]; 64].concat().into_iter().chain([[0, 255, 0, 255]; 64].concat()).collect();
+    let mut s = None;
+    let planes = [Some(Plane { data: &px, stride: 32 }), None, None];
+    SourceTexture::upload(&mut s, &g.comp, &image(8, 16, PixelLayout::Rgba, planes));
+    let s = s.unwrap();
+    let mut d = Draw::new(Fill::Video { texture: &s, quarter_turns: 1 }, Rect::FULL);
+    d.crop = Rect { x: 0.6, y: 0.0, w: 0.4, h: 1.0 };
+    let at = g.draw(32, 32, vec![d]);
+    near(at(1, 16), [255, 0, 0]);
+    near(at(31, 16), [255, 0, 0]);
+}
+
+#[test]
+fn a_target_can_feed_another_pass() {
+    let Some(mut g) = gpu() else { return };
+    let (a, b) = (g.comp.create_target(16, 16), g.comp.create_target(16, 16));
+    g.comp.render(&[
+        (&a, vec![Draw::new(color(0.0, 1.0, 0.0), Rect::FULL)]),
+        (&b, vec![Draw::new(Fill::Target(&a), Rect { x: 0.0, y: 0.0, w: 0.5, h: 1.0 })]),
+    ]);
+    let px = read_rgba(&g.device, &g.queue, &b);
+    assert_eq!((&px[..4], &px[60..64]), (&[0, 255, 0, 255][..], &[0, 0, 0, 255][..]));
+}

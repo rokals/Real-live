@@ -33,22 +33,77 @@ pub fn fit(src: f32, dst: f32) -> Rect {
     Rect { x: (1.0 - w) / 2.0, y: (1.0 - h) / 2.0, w, h }
 }
 
+#[derive(Clone)]
 pub enum Fill<'a> {
-    Video { texture: &'a SourceTexture, quarter_turns: u8 },
-    Bars { seconds: f32 },
+    /// Rendu d'une passe précédente.
+    Target(&'a Target),
+    Video {
+        texture: &'a SourceTexture,
+        quarter_turns: u8,
+    },
+    Bars {
+        seconds: f32,
+    },
     Color([f32; 4]),
 }
 
+/// Cadre et coins, en fraction de la hauteur de sortie.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Frame {
+    pub width: f32,
+    pub color: [u8; 3],
+    pub radius: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Adjust {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub gamma: f32,
+    /// En degrés.
+    pub hue: f32,
+}
+
+impl Default for Adjust {
+    fn default() -> Self {
+        Self { brightness: 0.0, contrast: 1.0, saturation: 1.0, gamma: 1.0, hue: 0.0 }
+    }
+}
+
+/// Partie de l'image rendue transparente.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Key {
+    #[default]
+    Off,
+    /// Retire une couleur de fond ; `spill` atténue son reflet sur le sujet.
+    Chroma { color: [u8; 3], tolerance: f32, softness: f32, spill: f32 },
+    /// Retire ce qui est plus sombre que `tolerance`.
+    Luma { tolerance: f32, softness: f32 },
+}
+
+#[derive(Clone)]
 pub struct Draw<'a> {
     pub fill: Fill<'a>,
     pub rect: Rect,
     pub crop: Rect,
     pub opacity: f32,
+    pub frame: Frame,
+    pub adjust: Adjust,
+    pub key: Key,
 }
 
 impl<'a> Draw<'a> {
     pub fn new(fill: Fill<'a>, rect: Rect) -> Self {
-        Self { fill, rect, crop: Rect::FULL, opacity: 1.0 }
+        Self {
+            fill,
+            rect,
+            crop: Rect::FULL,
+            opacity: 1.0,
+            frame: Frame::default(),
+            adjust: Adjust::default(),
+            key: Key::Off,
+        }
     }
 }
 
@@ -57,6 +112,7 @@ impl<'a> Draw<'a> {
 pub struct Target {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
+    group: wgpu::BindGroup,
 }
 
 #[repr(C)]
@@ -68,6 +124,11 @@ struct Params {
     color: [f32; 4],
     yuv: [[f32; 4]; 3],
     misc: [f32; 4],
+    shape: [f32; 4],
+    border: [f32; 4],
+    adjust: [f32; 4],
+    key: [f32; 4],
+    chroma: [f32; 4],
 }
 
 pub struct Compositor {
@@ -216,7 +277,8 @@ impl Compositor {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        Target { texture, view }
+        let group = self.texture_group([Some(&view), None, None]);
+        Target { texture, view, group }
     }
 
     /// Faux si le GPU n'a pas digéré les images précédentes : sauter celle-ci.
@@ -235,10 +297,13 @@ impl Compositor {
             (self.params, self.param_group) = param_buffer(&self.device, &self.param_layout, slots);
         }
         self.scratch.clear();
-        for draw in passes.iter().flat_map(|p| &p.1) {
-            let start = self.scratch.len();
-            self.scratch.extend_from_slice(bytemuck::bytes_of(&params(draw)));
-            self.scratch.resize(start + SLOT as usize, 0);
+        for (target, draws) in passes {
+            let size = [target.texture.width() as f32, target.texture.height() as f32];
+            for draw in draws {
+                let start = self.scratch.len();
+                self.scratch.extend_from_slice(bytemuck::bytes_of(&params(draw, size)));
+                self.scratch.resize(start + SLOT as usize, 0);
+            }
         }
         if count > 0 {
             self.queue.write_buffer(&self.params, 0, &self.scratch);
@@ -264,6 +329,7 @@ impl Compositor {
             for draw in draws {
                 let group = match &draw.fill {
                     Fill::Video { texture, .. } => &texture.group,
+                    Fill::Target(t) => &t.group,
                     _ => &self.blank_group,
                 };
                 pass.set_bind_group(0, &self.param_group, &[slot * SLOT as u32]);
@@ -281,7 +347,7 @@ impl Compositor {
     }
 }
 
-fn params(d: &Draw) -> Params {
+fn params(d: &Draw, size: [f32; 2]) -> Params {
     let mut yuv = [[0.0; 4]; 3];
     let mut color = [0.0; 4];
     let mut seconds = 0.0;
@@ -296,6 +362,7 @@ fn params(d: &Draw) -> Params {
                 PixelLayout::Rgba => 2.0,
             }
         }
+        Fill::Target(_) => 2.0,
         Fill::Bars { seconds: s } => {
             seconds = *s;
             3.0
@@ -312,6 +379,22 @@ fn params(d: &Draw) -> Params {
         2 => [-1.0, 0.0, 0.0, -1.0],
         _ => [0.0, -1.0, 1.0, 0.0],
     };
+    let rgb = |c: [u8; 3]| c.map(|v| v as f32 / 255.0);
+    let shape = [d.rect.w * size[0], d.rect.h * size[1]];
+    // Un cadre ou un arrondi ne peut pas dépasser la moitié de l'image.
+    let most = shape[0].min(shape[1]) / 2.0;
+    let [br, bg, bb] = rgb(d.frame.color);
+    let (key, cbcr) = match d.key {
+        Key::Off => ([0.0; 4], [0.0; 2]),
+        Key::Chroma { color, tolerance, softness, spill } => {
+            let [r, g, b] = rgb(color);
+            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            ([1.0, tolerance, softness, spill], [(b - y) / 1.8556, (r - y) / 1.5748])
+        }
+        Key::Luma { tolerance, softness } => ([2.0, tolerance, softness, 0.0], [0.0; 2]),
+    };
+    let (sin, cos) = d.adjust.hue.to_radians().sin_cos();
+    let a = d.adjust;
     Params {
         rect: [d.rect.x, d.rect.y, d.rect.w, d.rect.h],
         crop: [d.crop.x, d.crop.y, d.crop.w, d.crop.h],
@@ -319,6 +402,16 @@ fn params(d: &Draw) -> Params {
         color,
         yuv,
         misc: [mode, d.opacity, seconds, 0.0],
+        shape: [
+            shape[0],
+            shape[1],
+            (d.frame.radius * size[1]).clamp(0.0, most),
+            (d.frame.width * size[1]).clamp(0.0, most),
+        ],
+        border: [br, bg, bb, 1.0],
+        adjust: [a.brightness, a.contrast, a.saturation, 1.0 / a.gamma.max(0.01)],
+        key,
+        chroma: [cbcr[0], cbcr[1], cos, sin],
     }
 }
 

@@ -3,9 +3,12 @@
 
 mod engine;
 mod input;
+mod model;
 mod pressure;
+mod transition;
 
 pub use engine::{Command, DEFAULT_BUDGET, Engine, Snapshot, Stats};
-pub use input::{InputId, InputInfo, SourceSpec};
+pub use input::InputInfo;
+pub use model::*;
 pub use rl_core::{FrameRate, VideoFormat};
 pub use rl_media::{MediaInfo, MediaKind, Phase, Status};

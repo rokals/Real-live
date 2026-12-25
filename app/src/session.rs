@@ -1,0 +1,61 @@
+//! Ce que l'utilisateur a préparé : entrées et réglages. L'interface en est la
+//! seule autrice ; chaque changement est aussitôt transmis au moteur.
+use crate::i18n::t;
+use rl_engine::{Command, Engine, InputId, SourceSpec, TransitionConfig};
+use std::path::PathBuf;
+
+pub struct Item {
+    pub id: InputId,
+    pub name: String,
+}
+
+#[derive(Default)]
+pub struct Session {
+    pub items: Vec<Item>,
+    pub transition: TransitionConfig,
+}
+
+impl Session {
+    pub fn add(&mut self, engine: &Engine, spec: SourceSpec) -> InputId {
+        let id = engine.add(spec.clone());
+        self.items.push(Item { id, name: default_name(&spec) });
+        id
+    }
+
+    pub fn add_file(&mut self, engine: &Engine, path: PathBuf) -> InputId {
+        self.add(engine, SourceSpec::File(path))
+    }
+
+    pub fn remove(&mut self, engine: &Engine, id: InputId) {
+        self.items.retain(|i| i.id != id);
+        engine.send(Command::Remove(id));
+    }
+
+    pub fn set_transition(&mut self, engine: &Engine, config: TransitionConfig) {
+        if config != self.transition {
+            self.transition = config;
+            engine.send(Command::SetTransition(config));
+        }
+    }
+}
+
+pub fn colors() -> [(&'static str, [u8; 3]); 5] {
+    [
+        (t("Noir", "Black"), [0; 3]),
+        (t("Blanc", "White"), [255; 3]),
+        (t("Vert incrustation", "Key green"), [0, 177, 64]),
+        (t("Bleu", "Blue"), [0, 71, 187]),
+        (t("Rouge", "Red"), [200, 16, 46]),
+    ]
+}
+
+fn default_name(spec: &SourceSpec) -> String {
+    match spec {
+        SourceSpec::File(path) => path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
+        SourceSpec::Bars => t("Mire", "Bars").into(),
+        SourceSpec::Scene => t("Composition", "Scene").into(),
+        SourceSpec::Color(c) => {
+            colors().iter().find(|k| k.1 == *c).map_or_else(|| format!("{c:?}"), |k| k.0.into())
+        }
+    }
+}

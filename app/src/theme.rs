@@ -10,6 +10,8 @@ pub const TEXT: Color32 = Color32::from_rgb(0xe4, 0xe7, 0xec);
 pub const MUTED: Color32 = Color32::from_rgb(0x9a, 0xa2, 0xb1);
 /// Rouge = à l'antenne, et rien d'autre.
 pub const LIVE: Color32 = Color32::from_rgb(0xe5, 0x38, 0x3b);
+/// Vert = en aperçu, prêt à partir.
+pub const PREVIEW: Color32 = Color32::from_rgb(0x3f, 0xb9, 0x50);
 pub const ACCENT: Color32 = Color32::from_rgb(0x4c, 0x9a, 0xff);
 pub const WARN: Color32 = Color32::from_rgb(0xf5, 0xb0, 0x41);
 

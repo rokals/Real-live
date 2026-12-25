@@ -1,9 +1,12 @@
-use crate::input::{Input, InputId, InputInfo, SourceSpec};
+use crate::input::{Input, InputInfo, find, placed, scene};
+use crate::model::{InputConfig, InputId, OVERLAYS, OverlayConfig, SourceSpec, TransitionConfig};
 use crate::pressure::Pressure;
+use crate::transition::Transition;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use rl_core::{MemoryBudget, Rolling, Tick, Ticker, VideoFormat};
-use rl_gpu::{Compositor, Draw, Target};
+use rl_gpu::{Compositor, Draw, Fill, Rect, Target};
 use rl_media::Player;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -11,6 +14,13 @@ use std::time::{Duration, Instant};
 
 /// Cadence visée pour les vignettes : inutile de les rafraîchir à 50 i/s.
 const THUMB_FPS: f64 = 12.0;
+const THUMB: (u32, u32) = (320, 180);
+/// Pour un multiview plein écran, il faut plus de détail et de fluidité.
+const MONITOR_FPS: f64 = 30.0;
+const MONITOR: (u32, u32) = (640, 360);
+/// Un stinger qui n'a rien montré après ce délai est abandonné.
+const STINGER_TIMEOUT: f32 = 1.0;
+const BLACK_SECONDS: f32 = 1.0;
 /// Plafond commun à toutes les images vidéo décodées d'avance.
 pub const DEFAULT_BUDGET: usize = 512 << 20;
 
@@ -18,8 +28,24 @@ pub const DEFAULT_BUDGET: usize = 512 << 20;
 pub enum Command {
     Add(InputId, SourceSpec),
     Remove(InputId),
-    /// Met une entrée à l'antenne (coupe franche), ou le noir.
-    Cut(Option<InputId>),
+    /// Retire toutes les entrées et remet le mélangeur à zéro.
+    Clear,
+    Configure(InputId, Box<InputConfig>),
+    Preview(Option<InputId>),
+    /// Met une entrée directement à l'antenne, sans passer par l'aperçu.
+    CutTo(Option<InputId>),
+    /// Coupe franche : aperçu et programme s'échangent.
+    Cut,
+    /// Même échange, avec la transition choisie.
+    Auto,
+    SetTransition(TransitionConfig),
+    /// Position de la barre de transition, 0..1.
+    TBar(f32),
+    FadeToBlack(bool),
+    SetOverlay(usize, OverlayConfig),
+    Overlay(usize, bool),
+    /// Vignettes plus grandes et plus fluides, pour un multiview.
+    Monitoring(bool),
     SetFormat(VideoFormat),
     Play(InputId, bool),
     Loop(InputId, bool),
@@ -57,8 +83,14 @@ pub struct Stats {
 pub struct Snapshot {
     pub format: VideoFormat,
     pub program: Option<InputId>,
-    pub program_view: wgpu::TextureView,
+    pub preview: Option<InputId>,
     pub program_target: Target,
+    pub preview_target: Target,
+    /// Avancement de la transition en cours.
+    pub transition: Option<f32>,
+    /// Fondu au noir demandé, et son niveau 0..1.
+    pub black: (bool, f32),
+    pub overlays: [bool; OVERLAYS],
     pub inputs: Vec<InputInfo>,
     pub stats: Stats,
 }
@@ -109,6 +141,12 @@ impl Engine {
         id
     }
 
+    /// Rajoute une entrée d'un projet sous son numéro d'origine.
+    pub fn restore(&self, id: InputId, spec: SourceSpec) {
+        self.next_id.fetch_max(id.0 + 1, Relaxed);
+        self.send(Command::Add(id, spec));
+    }
+
     pub fn is_alive(&self) -> bool {
         self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
@@ -123,13 +161,30 @@ impl Drop for Engine {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Overlay {
+    config: OverlayConfig,
+    on: bool,
+    level: f32,
+}
+
 struct Worker {
     comp: Compositor,
     rx: Receiver<Command>,
     format: VideoFormat,
     ticker: Ticker,
     program: Option<InputId>,
+    preview: Option<InputId>,
+    transition: Option<Transition>,
+    transition_config: TransitionConfig,
+    overlays: [Overlay; OVERLAYS],
+    black: bool,
+    black_level: f32,
+    monitoring: bool,
     target: Target,
+    preview_target: Target,
+    /// Ancienne et nouvelle image pendant une transition.
+    mix: [Target; 2],
     inputs: Vec<Input>,
     budget: MemoryBudget,
     hardware: bool,
@@ -147,7 +202,8 @@ struct Worker {
 
 impl Worker {
     fn new(comp: Compositor, format: VideoFormat, rx: Receiver<Command>) -> Self {
-        let target = comp.create_target(format.width, format.height);
+        let target = || comp.create_target(format.width, format.height);
+        let (program, preview, mix) = (target(), target(), [target(), target()]);
         let window = format.rate.fps().round() as usize;
         Self {
             comp,
@@ -155,7 +211,16 @@ impl Worker {
             format,
             ticker: Ticker::new(format.rate),
             program: None,
-            target,
+            preview: None,
+            transition: None,
+            transition_config: TransitionConfig::default(),
+            overlays: Default::default(),
+            black: false,
+            black_level: 0.0,
+            monitoring: false,
+            target: program,
+            preview_target: preview,
+            mix,
             inputs: Vec::new(),
             budget: MemoryBudget::new(DEFAULT_BUDGET),
             hardware: false,
@@ -230,32 +295,77 @@ impl Worker {
         match command {
             Command::Add(id, spec) => {
                 log::info!("entrée {} : {spec:?}", id.0);
-                self.inputs.push(Input::new(id, spec, &self.comp, &self.budget, self.hardware));
+                self.inputs.push(Input::new(
+                    id,
+                    spec,
+                    &self.comp,
+                    self.thumb_size(),
+                    &self.budget,
+                    self.hardware,
+                ));
             }
             Command::Remove(id) => {
+                // Retirée en pleine transition : on garde celle qui reste.
+                if let Some(t) = self.transition.take_if(|t| t.from == Some(id) || t.to == Some(id)) {
+                    self.program = if t.to == Some(id) { t.from } else { t.to };
+                }
                 self.inputs.retain(|i| i.id != id);
-                if self.program == Some(id) {
-                    self.program = None;
+                self.program.take_if(|p| *p == id);
+                self.preview.take_if(|p| *p == id);
+            }
+            Command::Clear => {
+                self.inputs.clear();
+                (self.program, self.preview, self.transition) = (None, None, None);
+                self.overlays = Default::default();
+                self.transition_config = TransitionConfig::default();
+            }
+            Command::Configure(id, config) => {
+                if let Some(i) = self.input(id) {
+                    i.config = *config;
                 }
             }
-            Command::Cut(id) => {
-                if id == self.program || id.is_some_and(|id| !self.input(id).is_some_and(|i| i.has_picture()))
-                {
-                    return;
-                }
-                // Une vidéo démarre en arrivant à l'antenne et s'arrête en la quittant.
-                if let Some(p) = self.program.and_then(|id| self.input(id)?.player.as_mut()) {
-                    p.set_playing(false);
-                }
-                if let Some(p) = id.and_then(|id| self.input(id)?.player.as_mut()) {
-                    p.set_playing(true);
-                }
+            Command::Preview(id) if self.showable(id) => self.preview = id,
+            Command::CutTo(id) if self.showable(id) => {
+                self.transition = None;
                 self.program = id;
             }
+            Command::Preview(_) | Command::CutTo(_) => {}
+            Command::Cut => match self.transition.take() {
+                // Pendant une transition, « couper » veut dire « finis tout de suite ».
+                Some(t) => self.arrive(t),
+                None => std::mem::swap(&mut self.program, &mut self.preview),
+            },
+            Command::Auto => match &mut self.transition {
+                // La barre est lâchée en route : la fin se fait toute seule.
+                Some(t) => t.manual = false,
+                None => self.begin(false),
+            },
+            Command::SetTransition(config) => self.transition_config = config,
+            Command::TBar(p) => self.t_bar(p),
+            Command::FadeToBlack(on) => self.black = on,
+            Command::SetOverlay(n, config) => {
+                if let Some(o) = self.overlays.get_mut(n) {
+                    o.config = config;
+                }
+            }
+            Command::Overlay(n, on) => {
+                if let Some(o) = self.overlays.get_mut(n) {
+                    o.on = on;
+                }
+            }
+            Command::Monitoring(on) if on != self.monitoring => {
+                self.monitoring = on;
+                let (w, h) = self.thumb_size();
+                for i in &mut self.inputs {
+                    i.thumb = self.comp.create_target(w, h);
+                }
+            }
+            Command::Monitoring(_) => {}
             Command::SetFormat(format) if format != self.format => {
                 log::info!("format programme : {}", format.label());
                 let window = format.rate.fps().round() as usize;
-                self.target = self.comp.create_target(format.width, format.height);
+                let target = || self.comp.create_target(format.width, format.height);
+                (self.target, self.preview_target, self.mix) = (target(), target(), [target(), target()]);
                 self.ticker = Ticker::new(format.rate);
                 self.format = format;
                 self.work = Rolling::new(window);
@@ -286,9 +396,134 @@ impl Worker {
         }
     }
 
+    /// Existe et a une image à montrer (ou le noir).
+    fn showable(&mut self, id: Option<InputId>) -> bool {
+        id.is_none_or(|id| self.input(id).is_some_and(|i| i.has_picture()))
+    }
+
+    fn thumb_size(&self) -> (u32, u32) {
+        if self.monitoring { MONITOR } else { THUMB }
+    }
+
+    fn begin(&mut self, manual: bool) {
+        if self.preview == self.program {
+            return;
+        }
+        let t = Transition {
+            from: self.program,
+            to: self.preview,
+            config: self.transition_config,
+            progress: 0.0,
+            manual,
+            elapsed: 0.0,
+        };
+        if t.is_stinger() {
+            self.with_player(t.config.stinger.unwrap(), |p| {
+                p.set_looping(false);
+                p.seek(0.0);
+            });
+        }
+        self.transition = Some(t);
+    }
+
+    fn arrive(&mut self, t: Transition) {
+        self.program = t.to;
+        // L'aperçu reçoit l'ancien programme, sauf si autre chose a été préparé.
+        if self.preview == t.to {
+            self.preview = t.from;
+        }
+    }
+
+    fn t_bar(&mut self, p: f32) {
+        if self.transition.is_none() && p > 0.0 {
+            self.begin(true);
+        }
+        let Some(t) = &mut self.transition else { return };
+        t.manual = true;
+        t.progress = p.clamp(0.0, 1.0);
+        if p >= 1.0 {
+            let t = self.transition.take().unwrap();
+            self.arrive(t);
+        } else if p <= 0.0 {
+            self.transition = None;
+        }
+    }
+
     fn advance(&mut self, dt: Duration) {
+        let dt = dt.as_secs_f32();
+        self.follow_stinger();
+        if let Some(t) = self.transition.as_mut()
+            && t.advance(dt)
+        {
+            let t = self.transition.take().unwrap();
+            self.arrive(t);
+        }
+        let toward = |level: f32, on: bool, seconds: f32| {
+            let step = if seconds > 0.0 { dt / seconds } else { 1.0 };
+            (level + if on { step } else { -step }).clamp(0.0, 1.0)
+        };
+        self.black_level = toward(self.black_level, self.black, BLACK_SECONDS);
+        for o in &mut self.overlays {
+            let on = o.on && o.config.source.is_some();
+            o.level = toward(o.level, on, o.config.fade_ms as f32 / 1000.0);
+        }
+        self.update_on_air();
         for input in &mut self.inputs {
-            input.advance(dt.as_secs_f64());
+            input.advance(dt as f64);
+        }
+    }
+
+    /// Cale la transition sur la lecture réelle du stinger.
+    fn follow_stinger(&mut self) {
+        let Some(t) = self.transition.filter(Transition::is_stinger) else { return };
+        let status = find(&self.inputs, t.config.stinger).and_then(|i| i.player.as_ref()).map(|p| p.status());
+        let started = status.as_ref().is_some_and(|s| s.playing && s.position > 0.0);
+        let progress = match status {
+            Some(s) if s.ended => 1.0,
+            Some(s) if started => {
+                let duration = s.info.as_ref().map_or(0.0, |i| i.duration).max(0.001);
+                // Jamais 1 avant la fin réelle : la dernière image doit passer.
+                (s.position / duration).min(0.999) as f32
+            }
+            _ if t.elapsed > STINGER_TIMEOUT => {
+                log::warn!("stinger sans image : coupe franche");
+                1.0
+            }
+            _ => 0.0,
+        };
+        if let Some(t) = &mut self.transition {
+            t.progress = progress;
+        }
+    }
+
+    /// Une vidéo démarre en arrivant à l'antenne et s'arrête en la quittant.
+    /// Entre les deux, les commandes manuelles sont respectées.
+    fn update_on_air(&mut self) {
+        let mut roots = vec![self.program];
+        let mut stinger = None;
+        if let Some(t) = &self.transition {
+            roots.push(t.to);
+            stinger = t.config.stinger.filter(|_| t.is_stinger());
+        }
+        let mut on_air: HashSet<InputId> = stinger.into_iter().collect();
+        on_air.extend(self.overlays.iter().filter(|o| o.level > 0.0 || o.on).filter_map(|o| o.config.source));
+        for root in roots.into_iter().flatten() {
+            on_air.insert(root);
+            if let Some(i) = find(&self.inputs, Some(root)) {
+                on_air.extend(i.config.layers.iter().filter(|l| l.visible).map(|l| l.source));
+            }
+        }
+        let armed = self.transition_config.stinger;
+        for i in &mut self.inputs {
+            let now = on_air.contains(&i.id);
+            if let Some(p) = i.player.as_mut().filter(|_| now != i.on_air) {
+                p.set_playing(now);
+                if !now && armed == Some(i.id) {
+                    // Rembobiné d'avance : le prochain lancement est immédiat.
+                    p.seek(0.0);
+                }
+            }
+            i.on_air = now;
         }
     }
 
@@ -300,14 +535,50 @@ impl Worker {
         // Bouclé pour garder la précision du flottant 32 bits pendant des jours.
         let seconds = (seconds % 3600.0) as f32;
         let aspect = self.format.aspect();
-        let program = self.inputs.iter().find(|i| Some(i.id) == self.program);
+        let inputs = &self.inputs;
         let mut passes: Vec<(&Target, Vec<Draw>)> =
-            vec![(&self.target, program.map(|i| i.draws(aspect, seconds)).unwrap_or_default())];
+            vec![(&self.preview_target, scene(inputs, self.preview, aspect, seconds))];
+
+        let mut program = match &self.transition {
+            None => scene(inputs, self.program, aspect, seconds),
+            Some(t) if t.is_stinger() => stinger(inputs, t, aspect, seconds),
+            Some(t) => {
+                // Deux images complètes d'abord : un fondu calque par calque
+                // laisserait voir l'arrière-plan au travers.
+                passes.push((&self.mix[0], scene(inputs, t.from, aspect, seconds)));
+                passes.push((&self.mix[1], scene(inputs, t.to, aspect, seconds)));
+                let (a, b) = t.pieces();
+                [(a, &self.mix[0]), (b, &self.mix[1])]
+                    .into_iter()
+                    .map(|((rect, crop, opacity), target)| Draw {
+                        crop,
+                        opacity,
+                        ..Draw::new(Fill::Target(target), rect)
+                    })
+                    .collect()
+            }
+        };
+        for o in self.overlays.iter().filter(|o| o.level > 0.0) {
+            if let Some(i) = find(inputs, o.config.source)
+                && let Some(mut d) = placed(i, &o.config.placement, aspect, seconds)
+            {
+                d.opacity *= o.level;
+                program.push(d);
+            }
+        }
+        if self.black_level > 0.0 {
+            let mut d = Draw::new(Fill::Color([0.0, 0.0, 0.0, 1.0]), Rect::FULL);
+            d.opacity = self.black_level;
+            program.push(d);
+        }
+        passes.push((&self.target, program));
+
         // Les vignettes sont réparties sur plusieurs images pour lisser la charge.
-        let every = (self.format.rate.fps() / THUMB_FPS).round().max(1.0) as u64;
-        for (n, input) in self.inputs.iter().enumerate() {
+        let fps = if self.monitoring { MONITOR_FPS } else { THUMB_FPS };
+        let every = (self.format.rate.fps() / fps).round().max(1.0) as u64;
+        for (n, input) in inputs.iter().enumerate() {
             if (tick.index + n as u64).is_multiple_of(every) {
-                passes.push((&input.thumb, input.draws(16.0 / 9.0, seconds)));
+                passes.push((&input.thumb, scene(inputs, Some(input.id), 16.0 / 9.0, seconds)));
             }
         }
         self.comp.render(&passes);
@@ -317,10 +588,28 @@ impl Worker {
         Snapshot {
             format: self.format,
             program: self.program,
-            program_view: self.target.view.clone(),
+            preview: self.preview,
             program_target: self.target.clone(),
+            preview_target: self.preview_target.clone(),
+            transition: self.transition.map(|t| t.progress),
+            black: (self.black, self.black_level),
+            overlays: self.overlays.map(|o| o.on),
             inputs: self.inputs.iter().map(Input::info).collect(),
             stats: self.stats,
         }
     }
+}
+
+/// La coupe se fait sous la vidéo, à l'instant choisi.
+fn stinger<'a>(inputs: &'a [Input], t: &Transition, aspect: f32, seconds: f32) -> Vec<Draw<'a>> {
+    let video = find(inputs, t.config.stinger);
+    let status = video.and_then(|i| i.player.as_ref()).map(|p| p.status());
+    let position = status.map_or(0.0, |s| if s.playing || s.ended { s.position } else { 0.0 });
+    let past = position * 1000.0 >= t.config.stinger_cut_ms as f64;
+    let mut draws = scene(inputs, if past { t.to } else { t.from }, aspect, seconds);
+    // Avant la première image, la texture montre encore la fin du passage précédent.
+    if position > 0.0 {
+        draws.extend(video.and_then(|i| placed(i, &i.config.placement, aspect, seconds)));
+    }
+    draws
 }
