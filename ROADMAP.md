@@ -29,13 +29,14 @@ Règles valables pour toutes les versions :
 
 ## Phase 3 — Entrées (0.3.x)
 
-- [ ] **0.3.0** Webcams et cartes d'acquisition (Media Foundation, V4L2, AVFoundation), désentrelacement
-- [ ] **0.3.1** NDI en réception : découverte sur le réseau, alpha, tally
-- [ ] **0.3.2** Images, diaporamas, playlists
-- [ ] **0.3.3** Capture d'écran et de fenêtre
-- [ ] **0.3.4** Flux réseau : SRT, RTMP, RTSP
-- [ ] **0.3.5** Blackmagic DeckLink en direct
-- [ ] **0.3.6** Page web comme source
+- [x] **0.3.0** Cartes d'acquisition USB et webcams (DirectShow, V4L2), désentrelacement, reprise après débranchement
+- [ ] **0.3.1** Blackmagic DeckLink en accès direct
+- [ ] **0.3.2** AJA en accès direct
+- [ ] **0.3.3** NDI en réception : découverte sur le réseau, alpha, tally
+- [ ] **0.3.4** Diaporamas, playlists
+- [ ] **0.3.5** Capture d'écran et de fenêtre
+- [ ] **0.3.6** Flux réseau : SRT, RTMP, RTSP
+- [ ] **0.3.7** Page web comme source
 
 ## Phase 4 — Audio (0.4.x)
 

@@ -1,5 +1,6 @@
 //! Ce que l'on peut régler, et donc enregistrer dans un projet.
 use rl_gpu as gpu;
+use rl_media::CaptureSpec;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -12,6 +13,8 @@ pub enum SourceSpec {
     Bars,
     Color([u8; 3]),
     File(PathBuf),
+    /// Carte d'acquisition, webcam…
+    Capture(CaptureSpec),
     /// Fond noir destiné à recevoir des calques.
     Scene,
 }

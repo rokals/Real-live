@@ -1,4 +1,5 @@
 //! La rangée d'entrées : vignettes, commandes de lecture, ajout de fichiers.
+use crate::capture::CaptureDialog;
 use crate::files::{Files, Kind};
 use crate::i18n::t;
 use crate::icons::{self, Icon};
@@ -8,7 +9,8 @@ use crate::textures::Textures;
 use crate::theme;
 use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind, vec2};
 use rl_engine::{
-    Command, Engine, InputId, InputInfo, MediaInfo, MediaKind, Phase, Snapshot, SourceSpec, Status,
+    Command, Engine, InputId, InputInfo, LiveStatus, MediaInfo, MediaKind, Phase, Signal, Snapshot,
+    SourceSpec, Status,
 };
 
 /// Ce que l'utilisateur demande depuis une vignette.
@@ -19,12 +21,14 @@ enum Action {
     Remove,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     engine: &Engine,
     session: &mut Session,
     snap: &Snapshot,
     files: &Files,
+    capture: &mut CaptureDialog,
     inspector: &mut Inspector,
     textures: &mut Textures,
 ) {
@@ -35,6 +39,9 @@ pub fn show(
                 if ui.button(format!("{}…", kind.label())).clicked() {
                     files.add(ui.ctx(), kind);
                 }
+            }
+            if ui.button(t("Capture (carte, webcam)…", "Capture (card, webcam)…")).clicked() {
+                capture.open(ui.ctx(), None);
             }
             ui.separator();
             let scene = ui.button(t("Composition", "Scene"));
@@ -68,6 +75,7 @@ pub fn show(
                 let Some(info) = snap.inputs.iter().find(|i| i.id == item.id) else { continue };
                 match tile(ui, engine, n + 1, &item.name, info, snap, textures) {
                     Some(Action::Remove) => removed = Some(item.id),
+                    Some(Action::Replace) if info.live.is_some() => capture.open(ui.ctx(), Some(item.id)),
                     Some(Action::Replace) => files.replace(ui.ctx(), item.id),
                     Some(Action::Tune) => {
                         engine.send(Command::Preview(Some(item.id)));
@@ -172,6 +180,10 @@ fn tile(
     if let Some(color) = tally {
         p.rect_stroke(rect, theme::RADIUS, Stroke::new(3.0, color), StrokeKind::Inside);
     }
+    if let Some(live) = &input.live {
+        let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
+        live_footer(ui, input.id, live, bottom);
+    }
     if let Some(media) = &input.media {
         let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
         footer(ui, engine, input.id, media, bottom);
@@ -213,7 +225,12 @@ fn tile(
         if ui.button(t("Régler", "Adjust")).clicked() {
             action = Some(Action::Tune);
         }
-        if input.media.is_some() && ui.button(t("Changer de fichier…", "Change file…")).clicked() {
+        let change = if input.live.is_some() {
+            t("Changer d'appareil ou de format…", "Change device or format…")
+        } else {
+            t("Changer de fichier…", "Change file…")
+        };
+        if (input.media.is_some() || input.live.is_some()) && ui.button(change).clicked() {
             action = Some(Action::Replace);
         }
         // Retirer ce qui est à l'antenne donnerait du noir : jamais par mégarde.
@@ -224,6 +241,41 @@ fn tile(
         }
     });
     action
+}
+
+/// Pied d'une source en direct : le signal, ou ce qui cloche.
+fn live_footer(ui: &mut egui::Ui, id: InputId, live: &LiveStatus, rect: Rect) {
+    let mut ui =
+        ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 2.0))).id_salt((id, "live")));
+    let (color, text, detail) = match &live.signal {
+        Signal::Connecting => (theme::MUTED, t("Connexion…", "Connecting…").to_string(), String::new()),
+        Signal::Silent => (
+            theme::WARN,
+            t("Pas de signal", "No signal").to_string(),
+            t("L'appareil répond, mais n'envoie pas d'image.", "The device answers but sends no picture.")
+                .into(),
+        ),
+        Signal::Lost(e) => {
+            (theme::WARN, t("Débranché, nouvel essai…", "Unplugged, retrying…").into(), e.clone())
+        }
+        Signal::Live => (
+            theme::PREVIEW,
+            format!("{}×{}  {:.1} {}", live.width, live.height, live.fps, t("i/s", "fps")),
+            if live.interlaced {
+                t("Entrelacé, converti", "Interlaced, converted").into()
+            } else {
+                String::new()
+            },
+        ),
+    };
+    ui.horizontal_centered(|ui| {
+        let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+        ui.painter().circle_filled(dot.center(), 3.5, color);
+        let label = ui.add(egui::Label::new(RichText::new(text).color(theme::MUTED).size(11.0)).truncate());
+        if !detail.is_empty() {
+            label.on_hover_text(detail);
+        }
+    });
 }
 
 /// Pied d'une image ou d'un son : sa nature et ce qu'il y a à en savoir.

@@ -33,10 +33,9 @@ impl Session {
         self.add(engine, SourceSpec::File(path))
     }
 
-    /// Change le fichier d'une entrée. Un nom resté automatique suit le fichier.
-    pub fn replace(&mut self, engine: &Engine, id: InputId, path: PathBuf) {
+    /// Change la source d'une entrée. Un nom resté automatique suit la source.
+    pub fn replace(&mut self, engine: &Engine, id: InputId, spec: SourceSpec) {
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
-            let spec = SourceSpec::File(path);
             if item.name == default_name(&item.spec) {
                 item.name = default_name(&spec);
             }
@@ -116,6 +115,7 @@ pub fn colors() -> [(&'static str, [u8; 3]); 5] {
 fn default_name(spec: &SourceSpec) -> String {
     match spec {
         SourceSpec::File(path) => path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
+        SourceSpec::Capture(c) => c.name.clone(),
         SourceSpec::Bars => t("Mire", "Bars").into(),
         SourceSpec::Scene => t("Composition", "Scene").into(),
         SourceSpec::Color(c) => {

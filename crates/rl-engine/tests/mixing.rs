@@ -312,3 +312,23 @@ fn clear_then_restore_gives_back_the_same_numbers() {
     r.send(Command::CutTo(Some(InputId(40))));
     near(r.pixels(false)(0.5, 0.5), [0, 255, 0]);
 }
+
+#[test]
+fn a_live_source_goes_on_air_and_survives_a_cut_cable() {
+    let Some(r) = rig() else { return };
+    // Le faux appareil s'éteint au bout d'une seconde, puis revient.
+    let id = r.engine.add(SourceSpec::Capture(CaptureSpec {
+        driver: Driver::Test,
+        id: "color=lime:s=320x180:r=25:d=1,realtime,format=yuv422p".into(),
+        name: "essai".into(),
+        mode: None,
+    }));
+    let signal = |s: &Snapshot| s.inputs.first().and_then(|i| i.live.clone()).map(|l| l.signal);
+    r.until("signal", |s| signal(s) == Some(Signal::Live));
+    r.send(Command::CutTo(Some(id)));
+    r.until("coupure", |s| matches!(signal(s), Some(Signal::Lost(_))));
+    // L'antenne garde la dernière image au lieu de passer au noir.
+    let px = r.pixels(false)(0.5, 0.5);
+    assert!(px[1] > 230 && px[0] < 30 && px[2] < 30, "{px:?}");
+    r.until("retour", |s| signal(s) == Some(Signal::Live));
+}

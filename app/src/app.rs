@@ -1,3 +1,4 @@
+use crate::capture::CaptureDialog;
 use crate::files::{self, Choice, Files};
 use crate::i18n::t;
 use crate::inputs;
@@ -32,6 +33,7 @@ pub struct App {
     updater: Updater,
     textures: Textures,
     files: Files,
+    capture: CaptureDialog,
     multiview: bool,
     /// Fichier du projet ouvert, et son contenu tel qu'enregistré.
     path: Option<PathBuf>,
@@ -93,6 +95,7 @@ impl App {
             updater: Updater::new(&cc.egui_ctx),
             textures: Textures::new(rs),
             files: Files::default(),
+            capture: CaptureDialog::default(),
             multiview: false,
             path: None,
             saved,
@@ -384,7 +387,7 @@ impl eframe::App for App {
         for choice in self.files.collect(&ctx) {
             match choice {
                 Choice::Add(p) => _ = self.session.add_file(&self.engine, p),
-                Choice::Replace(id, p) => self.session.replace(&self.engine, id, p),
+                Choice::Replace(id, p) => self.session.replace(&self.engine, id, SourceSpec::File(p)),
                 Choice::Open(p) => self.leave(Leave::Open(p), &snap),
                 Choice::Save(p) => self.save_to(p, &snap),
                 // Ne pas quitter plus tard, au prochain enregistrement.
@@ -404,6 +407,7 @@ impl eframe::App for App {
                 &mut self.session,
                 &snap,
                 &self.files,
+                &mut self.capture,
                 &mut self.inspector,
                 &mut self.textures,
             );
@@ -424,6 +428,7 @@ impl eframe::App for App {
         if self.settings != before {
             self.settings.apply(&self.engine);
         }
+        self.capture.show(&ctx, &self.engine, &mut self.session);
         self.updater.window(&ctx);
         if self.updater.take_restart() {
             self.leave(Leave::Restart, &snap);

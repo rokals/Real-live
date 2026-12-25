@@ -7,7 +7,8 @@ edition.workspace = true
 rl-core.workspace = true
 rl-gpu.workspace = true
 log.workspace = true
-ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "format", "software-scaling"] }
+serde.workspace = true
+ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "device", "filter", "format", "software-scaling"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 libloading = "0.8"

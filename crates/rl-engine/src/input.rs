@@ -1,7 +1,7 @@
 use crate::model::{InputConfig, InputId, SourceSpec};
 use rl_core::MemoryBudget;
 use rl_gpu::{Compositor, Draw, Fill, SourceTexture, Target};
-use rl_media::{MediaKind, Player, Status, VideoFrame};
+use rl_media::{Live, LiveStatus, MediaKind, Player, Status, VideoFrame};
 
 /// État d'une entrée, publié à chaque image pour l'interface.
 #[derive(Clone)]
@@ -11,6 +11,8 @@ pub struct InputInfo {
     pub thumbnail: wgpu::TextureView,
     /// Présent pour les fichiers.
     pub media: Option<Status>,
+    /// Présent pour les sources en direct.
+    pub live: Option<LiveStatus>,
     /// Visible à l'antenne, y compris comme calque ou incrustation.
     pub on_air: bool,
     /// Rapport de l'image, une fois connu.
@@ -23,6 +25,7 @@ pub(crate) struct Input {
     pub config: InputConfig,
     pub thumb: Target,
     pub player: Option<Player>,
+    live: Option<Live>,
     pub on_air: bool,
     /// Image la plus récente, pas encore envoyée au GPU.
     pending: Option<VideoFrame>,
@@ -42,9 +45,14 @@ impl Input {
             SourceSpec::File(path) => Some(Player::open(path.clone(), budget.clone(), hardware)),
             _ => None,
         };
+        let live = match &spec {
+            SourceSpec::Capture(c) => Some(Live::open(c.clone())),
+            _ => None,
+        };
         Self {
             id,
             spec,
+            live,
             config: InputConfig::default(),
             thumb: comp.create_target(thumb.0, thumb.1),
             player,
@@ -56,6 +64,9 @@ impl Input {
 
     pub fn advance(&mut self, dt: f64) {
         if let Some(frame) = self.player.as_mut().and_then(|p| p.advance(dt)) {
+            self.pending = Some(frame);
+        }
+        if let Some(frame) = self.live.as_mut().and_then(Live::advance) {
             self.pending = Some(frame);
         }
     }
@@ -76,6 +87,11 @@ impl Input {
                 (Fill::Color([r, g, b, 1.0]), output)
             }
             SourceSpec::Scene => return None,
+            // Signal perdu : la dernière image reste, mieux qu'un noir à l'antenne.
+            SourceSpec::Capture(_) => {
+                let aspect = self.live.as_ref()?.status().aspect;
+                (Fill::Video { texture: self.texture.as_ref()?, quarter_turns: 0 }, aspect)
+            }
             SourceSpec::File(_) => {
                 let info = self.player.as_ref()?.info()?;
                 let texture = self.texture.as_ref()?;
@@ -91,13 +107,18 @@ impl Input {
     }
 
     pub fn info(&self) -> InputInfo {
+        let live = self.live.as_ref().map(Live::status);
         InputInfo {
             id: self.id,
             spec: self.spec.clone(),
             thumbnail: self.thumb.view.clone(),
             media: self.player.as_ref().map(Player::status),
             on_air: self.on_air,
-            aspect: self.player.as_ref().and_then(|p| p.info()).map(|i| i.aspect),
+            aspect: match &live {
+                Some(l) => Some(l.aspect),
+                None => self.player.as_ref().and_then(|p| p.info()).map(|i| i.aspect),
+            },
+            live,
         }
     }
 }

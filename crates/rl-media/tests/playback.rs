@@ -322,3 +322,26 @@ fn photo_taken_sideways_is_straightened() {
     assert_eq!(info.quarter_turns, 1);
     assert!((info.aspect - 360.0 / 640.0).abs() < 0.01);
 }
+
+/// Un fichier entrelacé à 25 images par seconde doit donner 50 images fluides.
+#[test]
+fn interlaced_file_plays_at_field_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = "-f lavfi -i testsrc2=s=320x180:r=25:d=2,format=yuv420p,setfield=tff -c:v mpeg2video -flags +ildct+ilme -g 12 -q:v 3";
+    let Some(path) = make(dir.path(), "i.mpg", args) else { return };
+    let (mut p, _) = open(path);
+    p.set_playing(true);
+    let mut shown = 0;
+    for _ in 0..600 {
+        shown += p.advance(1.0 / 50.0).is_some() as u32;
+        if p.status().ended {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    assert!((96..=100).contains(&shown), "{shown} images");
+    p.seek(1.0);
+    assert!(p.info().is_some());
+    frame(&mut p);
+    assert!((p.status().position - 1.0).abs() < 0.05, "{:?}", p.status());
+}

@@ -1,9 +1,11 @@
 use crate::convert::Converter;
+use crate::deinterlace::{Deinterlacer, is_interlaced};
 use crate::frame::VideoFrame;
 use crate::hardware;
 use crate::player::{MediaInfo, MediaKind, Phase, Queued, Shared};
 use ffmpeg_next::{Error, Packet, Rational, codec, ffi, format, frame, media};
 use rl_core::Permit;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -67,6 +69,10 @@ struct Decoder {
     time_base: f64,
     start: f64,
     frame_time: f64,
+    stream_base: Rational,
+    deinterlacer: Option<Deinterlacer>,
+    /// Images désentrelacées en attente : il en sort deux par image lue.
+    fields: VecDeque<Decoded>,
     info: MediaInfo,
     draining: bool,
     errors: u32,
@@ -95,6 +101,7 @@ impl Decoder {
         let Some(stream) = picture else { return audio(&input).map(Opened::Audio) };
         let index = stream.index();
         let time_base = f64::from(stream.time_base());
+        let stream_base = stream.time_base();
         let start = match stream.start_time() {
             ffi::AV_NOPTS_VALUE => 0.0,
             t => t as f64 * time_base,
@@ -163,6 +170,9 @@ impl Decoder {
             time_base,
             start,
             frame_time: 1.0 / fps,
+            stream_base,
+            deinterlacer: None,
+            fields: VecDeque::new(),
             info,
             draining: false,
             errors: 0,
@@ -180,6 +190,8 @@ impl Decoder {
         // Dernière image passée pendant une recherche, au cas où rien ne suit.
         let mut skipped: Option<Decoded> = None;
         let mut emitted = 0u64;
+        // Recul supplémentaire si la recherche a atterri après la cible.
+        let mut back = 0.0;
         loop {
             {
                 let mut s = shared.state.lock().unwrap();
@@ -191,7 +203,7 @@ impl Decoder {
                     target = s.seek_to;
                     drop(s);
                     self.seek(target)?;
-                    (offset, skipped, emitted) = (0.0, None, 0);
+                    (offset, skipped, emitted, back) = (0.0, None, 0, 0.0);
                     s = shared.state.lock().unwrap();
                     if s.generation != generation {
                         continue;
@@ -199,6 +211,17 @@ impl Decoder {
                 }
             }
             let next = match self.next()? {
+                // Les conteneurs MPEG visent mal : on repart de plus en plus tôt.
+                Some(d)
+                    if emitted == 0
+                        && skipped.is_none()
+                        && d.time > target + self.frame_time * 1.5
+                        && back < target =>
+                {
+                    back = (back * 2.0 + 1.0_f64).min(target);
+                    self.seek(target - back)?;
+                    continue;
+                }
                 Some(d) if d.end <= target + 1e-6 => {
                     skipped = Some(d);
                     continue;
@@ -264,19 +287,36 @@ impl Decoder {
 
     /// Image suivante, `None` en fin de fichier.
     fn next(&mut self) -> Result<Option<Decoded>, Error> {
+        if let Some(d) = self.fields.pop_front() {
+            self.end = d.end;
+            return Ok(Some(d));
+        }
         let mut out = frame::Video::empty();
         loop {
             match self.decoder.receive_frame(&mut out) {
                 Ok(()) => {
                     self.errors = 0;
                     let out = hardware::fetch(out)?;
+                    if self.info.kind == MediaKind::Video
+                        && (self.deinterlacer.is_some() || is_interlaced(&out))
+                    {
+                        self.split_fields(&out)?;
+                        return self.next();
+                    }
                     let time = out
                         .timestamp()
                         .map_or(self.end, |t| (t as f64 * self.time_base - self.start).max(0.0));
                     self.end = time + self.frame_time;
                     return Ok(Some(Decoded { frame: out, time, end: self.end }));
                 }
-                Err(Error::Eof) => return Ok(None),
+                Err(Error::Eof) => {
+                    // La toute dernière image attendait encore dans le filtre.
+                    if let Some(mut d) = self.deinterlacer.take() {
+                        self.queue_fields(d.finish());
+                        return self.next();
+                    }
+                    return Ok(None);
+                }
                 // Image abîmée : on continue, un direct ne s'arrête pas pour ça.
                 Err(e) if !again(&e) => {
                     log::warn!("décodage : {e}");
@@ -287,7 +327,7 @@ impl Decoder {
                 }
                 Err(_) => {}
             }
-            if self.draining {
+            if self.draining && self.deinterlacer.is_none() {
                 return Ok(None);
             }
             let mut packet = Packet::empty();
@@ -315,6 +355,26 @@ impl Decoder {
         }
     }
 
+    fn split_fields(&mut self, raw: &frame::Video) -> Result<(), Error> {
+        if self.deinterlacer.as_ref().is_none_or(|d| !d.fits(raw)) {
+            self.deinterlacer = Some(Deinterlacer::new(raw, self.stream_base)?);
+        }
+        let mut raw = raw.clone();
+        let pts = raw.timestamp();
+        raw.set_pts(pts);
+        let ready = self.deinterlacer.as_mut().unwrap().feed(&raw)?;
+        self.queue_fields(ready);
+        Ok(())
+    }
+
+    fn queue_fields(&mut self, frames: Vec<(frame::Video, f64)>) {
+        let half = self.frame_time / 2.0;
+        for (frame, time) in frames {
+            let time = (time - self.start).max(0.0);
+            self.fields.push_back(Decoded { frame, time, end: time + half });
+        }
+    }
+
     fn seek(&mut self, to: f64) -> Result<(), Error> {
         let ts = ((to + self.start) * ffi::AV_TIME_BASE as f64) as i64;
         // Une image fixe ou un flux non indexé refuse : on relit depuis le début.
@@ -324,6 +384,8 @@ impl Decoder {
             log::warn!("retour au début impossible : {e}");
         }
         self.decoder.flush();
+        self.deinterlacer = None;
+        self.fields.clear();
         self.draining = false;
         self.end = 0.0;
         Ok(())

@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # `essai/…` : mêmes contrôles, sans rien publier.
+    branches: [main, 'essai/**']
   pull_request:
   workflow_dispatch:
 
@@ -76,12 +77,12 @@ jobs:
           cp ffmpeg/LICENSE.txt $out/LICENCE-FFmpeg.txt
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/real-live.exe $out
-            for l in avcodec avformat avutil swresample swscale; do cp ffmpeg/bin/$l-*.dll $out; done
+            for l in avcodec avdevice avfilter avformat avutil swresample swscale; do cp ffmpeg/bin/$l-*.dll $out; done
             (cd dist && 7z a -tzip "../${{ matrix.asset }}" real-live >/dev/null)
           else
             cp target/release/real-live $out
             mkdir $out/lib
-            for l in avcodec avformat avutil swresample swscale; do
+            for l in avcodec avdevice avfilter avformat avutil swresample swscale; do
               so=$(objdump -p ffmpeg/lib/lib$l.so | awk '/SONAME/{print $2}')
               cp -L "ffmpeg/lib/$so" $out/lib/
             done
@@ -102,7 +103,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: |
           sudo apt-get update
-          sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
+          sudo apt-get install -y libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 

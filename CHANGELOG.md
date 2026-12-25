@@ -1,5 +1,17 @@
 # Journal des versions
 
+## 0.3.0
+
+Le direct.
+
+- Cartes d'acquisition USB, webcams et toute carte vue par Windows comme une source vidéo
+- Meilleur format choisi tout seul (la HD fluide d'abord), ou au choix dans la liste
+- Retard réduit au minimum : l'image la plus fraîche passe toujours en premier
+- Câble débranché : la dernière image reste à l'antenne et la source revient toute seule
+- Signal, définition et cadence réelle affichés sous chaque vignette
+- Sources et fichiers entrelacés (1080i) convertis en 50 images fluides
+- Recherche exacte dans les fichiers MPEG
+
 ## 0.2.5
 
 Projets et multiview. Fin de la phase 2.
