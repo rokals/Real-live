@@ -1,0 +1,234 @@
+use crate::decoder;
+use crate::frame::VideoFrame;
+use rl_core::{MemoryBudget, Permit};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaInfo {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    /// En secondes ; 0 si inconnue.
+    pub duration: f64,
+    /// Rapport d'affichage, rotation et pixels non carrés compris.
+    pub aspect: f32,
+    /// Quarts de tour horaires à appliquer à l'affichage.
+    pub quarter_turns: u8,
+    pub codec: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    Opening,
+    Ready,
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub phase: Phase,
+    pub playing: bool,
+    pub looping: bool,
+    pub ended: bool,
+    /// Position dans le média, en secondes.
+    pub position: f64,
+    /// Fois où une image attendue n'était pas prête.
+    pub late: u64,
+    pub info: Option<Arc<MediaInfo>>,
+}
+
+pub(crate) struct Queued {
+    pub frame: VideoFrame,
+    /// Instant dans le média.
+    pub time: f64,
+    /// Début et fin sur la ligne de temps de sortie, continue à travers les boucles.
+    pub start: f64,
+    pub end: f64,
+    pub _permit: Permit,
+}
+
+pub(crate) struct State {
+    pub queue: VecDeque<Queued>,
+    pub phase: Phase,
+    pub info: Option<MediaInfo>,
+    /// Change à chaque recherche : les images de l'ancienne sont jetées.
+    pub generation: u64,
+    pub seek_to: f64,
+    pub playing: bool,
+    pub looping: bool,
+    pub eof: bool,
+    pub stop: bool,
+}
+
+pub(crate) struct Shared {
+    pub state: Mutex<State>,
+    pub wake: Condvar,
+    pub budget: MemoryBudget,
+}
+
+/// Lecteur piloté image par image par l'horloge du moteur. Aucun appel ne
+/// bloque sur le disque ni sur le décodage.
+pub struct Player {
+    shared: Arc<Shared>,
+    info: Option<Arc<MediaInfo>>,
+    playing: bool,
+    looping: bool,
+    ended: bool,
+    /// La prochaine image s'affiche dès qu'elle arrive, même à l'arrêt.
+    waiting_first: bool,
+    next_seek: Option<f64>,
+    clock: f64,
+    position: f64,
+    shown_end: f64,
+    late: u64,
+}
+
+impl Player {
+    pub fn open(path: PathBuf, budget: MemoryBudget) -> Self {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                queue: VecDeque::new(),
+                phase: Phase::Opening,
+                info: None,
+                generation: 0,
+                seek_to: 0.0,
+                playing: false,
+                looping: false,
+                eof: false,
+                stop: false,
+            }),
+            wake: Condvar::new(),
+            budget,
+        });
+        let worker = shared.clone();
+        let spawned =
+            std::thread::Builder::new().name("décodage".into()).spawn(move || decoder::run(&path, &worker));
+        if let Err(e) = spawned {
+            shared.state.lock().unwrap().phase = Phase::Failed(e.to_string());
+        }
+        Self {
+            shared,
+            info: None,
+            playing: false,
+            looping: false,
+            ended: false,
+            waiting_first: true,
+            next_seek: None,
+            clock: 0.0,
+            position: 0.0,
+            shown_end: 0.0,
+            late: 0,
+        }
+    }
+
+    pub fn set_playing(&mut self, playing: bool) {
+        if playing && self.ended {
+            self.seek(0.0);
+        }
+        self.playing = playing;
+        self.shared.state.lock().unwrap().playing = playing;
+        self.shared.wake.notify_all();
+    }
+
+    pub fn set_looping(&mut self, looping: bool) {
+        self.looping = looping;
+        self.shared.state.lock().unwrap().looping = looping;
+        self.shared.wake.notify_all();
+    }
+
+    pub fn seek(&mut self, to: f64) {
+        let to = to.max(0.0);
+        self.ended = false;
+        self.position = to;
+        if self.waiting_first && self.info.is_some() {
+            // Une recherche est en cours : on la laisse aboutir. Pendant un
+            // glissement rapide, l'image suit au lieu de rester figée.
+            self.next_seek = Some(to);
+        } else {
+            self.seek_now(to);
+        }
+    }
+
+    fn seek_now(&mut self, to: f64) {
+        self.waiting_first = true;
+        let mut s = self.shared.state.lock().unwrap();
+        s.generation += 1;
+        s.seek_to = to;
+        s.eof = false;
+        let old = std::mem::take(&mut s.queue);
+        drop(s);
+        self.shared.wake.notify_all();
+        drop(old);
+    }
+
+    /// Avance de `dt` secondes et rend l'image à montrer si elle change.
+    pub fn advance(&mut self, dt: f64) -> Option<VideoFrame> {
+        let mut s = self.shared.state.lock().unwrap();
+        if self.info.is_none() {
+            self.info = s.info.clone().map(Arc::new);
+        }
+        let mut shown = None;
+        if self.waiting_first {
+            let q = s.queue.pop_front()?;
+            self.waiting_first = false;
+            self.clock = q.start;
+            shown = Some(q);
+        } else if self.playing {
+            self.clock += dt;
+            // Un quart d'image de tolérance : certains fichiers arrondissent
+            // leurs horodatages à la milliseconde, ce qui ferait sauter et
+            // doubler des images à cadence pourtant identique.
+            let due = self.clock + dt * 0.25;
+            while s.queue.front().is_some_and(|q| q.start <= due) {
+                shown = s.queue.pop_front();
+            }
+            let end = shown.as_ref().map_or(self.shown_end, |q| q.end);
+            if s.queue.is_empty() && due >= end {
+                if s.eof {
+                    self.ended = true;
+                    self.playing = false;
+                    s.playing = false;
+                } else if shown.is_none() {
+                    self.late += 1;
+                    self.clock -= dt;
+                }
+            }
+        }
+        drop(s);
+        let q = shown?;
+        self.shared.wake.notify_all();
+        self.position = q.time;
+        self.shown_end = q.end;
+        if let Some(to) = self.next_seek.take() {
+            self.position = to;
+            self.seek_now(to);
+        }
+        Some(q.frame)
+    }
+
+    pub fn info(&self) -> Option<&Arc<MediaInfo>> {
+        self.info.as_ref()
+    }
+
+    pub fn status(&self) -> Status {
+        Status {
+            phase: self.shared.state.lock().unwrap().phase.clone(),
+            playing: self.playing,
+            looping: self.looping,
+            ended: self.ended,
+            position: self.position,
+            late: self.late,
+            info: self.info.clone(),
+        }
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        // Le fil s'arrête de lui-même : l'attendre ici pourrait coûter une image.
+        self.shared.state.lock().unwrap().stop = true;
+        self.shared.wake.notify_all();
+    }
+}

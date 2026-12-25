@@ -3,13 +3,14 @@ resolver = "3"
 members = ["crates/*", "app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [workspace.dependencies]
 rl-core = { path = "crates/rl-core" }
 rl-gpu = { path = "crates/rl-gpu" }
 rl-engine = { path = "crates/rl-engine" }
+rl-media = { path = "crates/rl-media" }
 rl-update = { path = "crates/rl-update" }
 wgpu = "30"
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "clipboard", "links", "x11", "wayland", "persistence", "accesskit"] }

@@ -1,14 +1,17 @@
 use crate::input::{Input, InputId, InputInfo, SourceSpec};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
-use rl_core::{Rolling, Tick, Ticker, VideoFormat};
+use rl_core::{MemoryBudget, Rolling, Tick, Ticker, VideoFormat};
 use rl_gpu::{Compositor, Draw, Target};
+use rl_media::Player;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Cadence visée pour les vignettes : inutile de les rafraîchir à 50 i/s.
 const THUMB_FPS: f64 = 12.0;
+/// Plafond commun à toutes les images vidéo décodées d'avance.
+const DEFAULT_BUDGET: usize = 512 << 20;
 
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -17,6 +20,10 @@ pub enum Command {
     /// Met une entrée à l'antenne (coupe franche), ou le noir.
     Cut(Option<InputId>),
     SetFormat(VideoFormat),
+    Play(InputId, bool),
+    Loop(InputId, bool),
+    /// Position en secondes dans le média.
+    Seek(InputId, f64),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -30,6 +37,8 @@ pub struct Stats {
     pub work_ms_max: f32,
     /// Plus gros retard récent au réveil, en ms.
     pub jitter_ms: f32,
+    /// Mémoire des images décodées d'avance, en octets.
+    pub buffered: usize,
 }
 
 /// Photo cohérente de l'état du moteur à une image donnée.
@@ -58,6 +67,7 @@ impl Engine {
         format: VideoFormat,
         on_frame: impl Fn() + Send + 'static,
     ) -> Self {
+        rl_media::init();
         let comp = Compositor::new(device, queue);
         let (tx, rx) = unbounded();
         let worker = Worker::new(comp, format, rx);
@@ -109,6 +119,7 @@ struct Worker {
     program: Option<InputId>,
     target: Target,
     inputs: Vec<Input>,
+    budget: MemoryBudget,
     stats: Stats,
     work: Rolling,
     late: Rolling,
@@ -128,6 +139,7 @@ impl Worker {
             program: None,
             target,
             inputs: Vec::new(),
+            budget: MemoryBudget::new(DEFAULT_BUDGET),
             stats: Stats::default(),
             work: Rolling::new(window),
             late: Rolling::new(window),
@@ -148,6 +160,10 @@ impl Worker {
                 }
             }
             self.stats.dropped += tick.skipped;
+            // Les vidéos avancent du temps réellement écoulé, même si une image
+            // est perdue : elles ne ralentissent jamais.
+            let dt = self.format.rate.time_of(tick.skipped + 1);
+            self.advance(dt);
             if self.comp.ready() {
                 self.render(tick);
                 self.stats.frames += 1;
@@ -164,6 +180,7 @@ impl Worker {
             self.stats.work_ms = self.work.mean();
             self.stats.work_ms_max = self.work.max();
             self.stats.jitter_ms = self.late.max();
+            self.stats.buffered = self.budget.used();
             let snapshot = Arc::new(self.snapshot());
             // L'ancienne photo est lâchée hors du verrou.
             let _old = std::mem::replace(&mut *shared.lock().unwrap(), snapshot);
@@ -175,7 +192,7 @@ impl Worker {
         match command {
             Command::Add(id, spec) => {
                 log::info!("entrée {} : {spec:?}", id.0);
-                self.inputs.push(Input::new(id, spec, &self.comp));
+                self.inputs.push(Input::new(id, spec, &self.comp, &self.budget));
             }
             Command::Remove(id) => {
                 self.inputs.retain(|i| i.id != id);
@@ -184,9 +201,17 @@ impl Worker {
                 }
             }
             Command::Cut(id) => {
-                if id.is_none_or(|id| self.inputs.iter().any(|i| i.id == id)) {
-                    self.program = id;
+                if id == self.program || id.is_some_and(|id| self.input(id).is_none()) {
+                    return;
                 }
+                // Une vidéo démarre en arrivant à l'antenne et s'arrête en la quittant.
+                if let Some(p) = self.program.and_then(|id| self.input(id)?.player.as_mut()) {
+                    p.set_playing(false);
+                }
+                if let Some(p) = id.and_then(|id| self.input(id)?.player.as_mut()) {
+                    p.set_playing(true);
+                }
+                self.program = id;
             }
             Command::SetFormat(format) if format != self.format => {
                 log::info!("format programme : {}", format.label());
@@ -200,10 +225,32 @@ impl Worker {
                 self.last_frame = None;
             }
             Command::SetFormat(_) => {}
+            Command::Play(id, on) => self.with_player(id, |p| p.set_playing(on)),
+            Command::Loop(id, on) => self.with_player(id, |p| p.set_looping(on)),
+            Command::Seek(id, to) => self.with_player(id, |p| p.seek(to)),
+        }
+    }
+
+    fn input(&mut self, id: InputId) -> Option<&mut Input> {
+        self.inputs.iter_mut().find(|i| i.id == id)
+    }
+
+    fn with_player(&mut self, id: InputId, f: impl FnOnce(&mut Player)) {
+        if let Some(p) = self.input(id).and_then(|i| i.player.as_mut()) {
+            f(p);
+        }
+    }
+
+    fn advance(&mut self, dt: Duration) {
+        for input in &mut self.inputs {
+            input.advance(dt.as_secs_f64());
         }
     }
 
     fn render(&mut self, tick: Tick) {
+        for input in &mut self.inputs {
+            input.upload(&self.comp);
+        }
         let seconds = self.format.rate.time_of(tick.index).as_secs_f64();
         // Bouclé pour garder la précision du flottant 32 bits pendant des jours.
         let seconds = (seconds % 3600.0) as f32;

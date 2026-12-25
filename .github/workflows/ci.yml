@@ -10,10 +10,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: build-${{ github.ref }}
 
 env:
   CARGO_TERM_COLOR: always
+  FFMPEG: '8.1'
 
 jobs:
   version:
@@ -40,10 +41,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, asset: real-live-windows-x64.zip }
-          - { os: ubuntu-22.04, asset: real-live-linux-x64.tar.gz }
-          - { os: macos-latest }
+          - { os: windows-latest, asset: real-live-windows-x64.zip, ffmpeg: win64, ext: zip }
+          - { os: ubuntu-22.04, asset: real-live-linux-x64.tar.gz, ffmpeg: linux64, ext: tar.xz }
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -51,33 +54,62 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers libxkbcommon-dev libwayland-dev
+      - name: FFmpeg (LGPL, bibliothèques partagées)
+        run: |
+          name=ffmpeg-n${FFMPEG}-latest-${{ matrix.ffmpeg }}-lgpl-shared-${FFMPEG}
+          curl -fsSL --retry 5 -O "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$name.${{ matrix.ext }}"
+          case "$name.${{ matrix.ext }}" in *.zip) 7z x "$name.zip" >/dev/null ;; *) tar -xf "$name.tar.xz" ;; esac
+          mv "$name" ffmpeg
+          if [ "$RUNNER_OS" = Windows ]; then dir=$(cygpath -w "$PWD/ffmpeg"); else dir=$PWD/ffmpeg; fi
+          echo "FFMPEG_DIR=$dir" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$PWD/ffmpeg/lib" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = Windows ]; then echo "$dir\\bin"; else echo "$dir/bin"; fi >> "$GITHUB_PATH"
       - run: cargo test --workspace --release
       - run: cargo build --release -p real-live
-      - name: Archive Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Archive
         run: |
-          mkdir dist/real-live
-          cp target/release/real-live.exe, README.md, CHANGELOG.md dist/real-live
-          Compress-Archive dist/real-live ${{ matrix.asset }}
-      - name: Archive Linux
-        if: runner.os == 'Linux'
-        run: |
-          mkdir -p dist/real-live
-          cp target/release/real-live README.md CHANGELOG.md dist/real-live
-          tar -czf ${{ matrix.asset }} -C dist real-live
-      - if: matrix.asset
-        uses: actions/upload-artifact@v4
+          out=dist/real-live
+          mkdir -p $out
+          cp README.md CHANGELOG.md $out
+          cp ffmpeg/LICENSE.txt $out/LICENCE-FFmpeg.txt
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/real-live.exe $out
+            for l in avcodec avformat avutil swresample swscale; do cp ffmpeg/bin/$l-*.dll $out; done
+            (cd dist && 7z a -tzip "../${{ matrix.asset }}" real-live >/dev/null)
+          else
+            cp target/release/real-live $out
+            mkdir $out/lib
+            for l in avcodec avformat avutil swresample swscale; do
+              so=$(objdump -p ffmpeg/lib/lib$l.so | awk '/SONAME/{print $2}')
+              cp -L "ffmpeg/lib/$so" $out/lib/
+            done
+            # Sans les bibliothèques du système : l'archive doit se suffire.
+            if env -u LD_LIBRARY_PATH ldd $out/real-live | grep "not found"; then exit 1; fi
+            tar -czf ${{ matrix.asset }} -C dist real-live
+          fi
+      - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
           if-no-files-found: error
+
+  # Pas encore livré : on s'assure seulement que le code reste portable.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install ffmpeg pkgconf
+      - run: cargo test --workspace
 
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 

@@ -35,3 +35,43 @@ fn cut_format_change_and_remove() {
     assert_eq!(e.snapshot().program, None);
     assert_eq!(e.snapshot().inputs[0].id, bars);
 }
+
+#[test]
+fn video_plays_on_air_and_pauses_off_air() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rouge.mp4");
+    let made = std::process::Command::new("ffmpeg")
+        .args(
+            "-v error -f lavfi -i color=red:s=320x240:r=25:d=3 -c:v mpeg4 -q:v 1 -pix_fmt yuv420p".split(' '),
+        )
+        .arg(&path)
+        .status();
+    if made.is_err() {
+        return;
+    }
+    let Some((device, queue)) = rl_gpu::headless_device() else { return };
+    let e = Engine::start(device.clone(), queue.clone(), VideoFormat::new(320, 180, 50, 1), || {});
+    let video = e.add(SourceSpec::File(path));
+    let media = |s: &Snapshot| s.inputs.first().and_then(|i| i.media.clone());
+    wait_for(&e, "ouverture", |s| media(s).is_some_and(|m| m.phase == Phase::Ready));
+    assert!(!media(&e.snapshot()).unwrap().playing);
+
+    e.send(Command::Cut(Some(video)));
+    let t = Instant::now();
+    wait_for(&e, "lecture", |s| media(s).is_some_and(|m| m.position >= 1.0));
+    // Temps réel : ni accéléré, ni ralenti (large tolérance pour la CI).
+    let took = t.elapsed().as_secs_f64();
+    assert!((0.9..2.0).contains(&took), "{took}");
+
+    let px = rl_gpu::read_rgba(&device, &queue, &e.snapshot().program_target);
+    let at = |x: usize, y: usize| &px[(y * 320 + x) * 4..][..3];
+    let c = at(160, 90);
+    assert!(c[0] > 245 && c[1] < 10 && c[2] < 10, "{c:?}");
+    // 4/3 dans du 16/9 : bandes noires sur les côtés.
+    assert_eq!(at(5, 90), [0, 0, 0]);
+
+    e.send(Command::Cut(None));
+    wait_for(&e, "pause", |s| media(s).is_some_and(|m| !m.playing));
+    e.send(Command::Remove(video));
+    wait_for(&e, "mémoire rendue", |s| s.inputs.is_empty() && s.stats.buffered == 0);
+}

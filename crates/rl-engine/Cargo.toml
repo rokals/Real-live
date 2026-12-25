@@ -6,6 +6,11 @@ edition.workspace = true
 [dependencies]
 rl-core.workspace = true
 rl-gpu.workspace = true
+rl-media.workspace = true
 wgpu.workspace = true
 crossbeam-channel.workspace = true
 log.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+memory-stats = "1"

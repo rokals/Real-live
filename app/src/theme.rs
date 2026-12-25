@@ -14,7 +14,9 @@ pub const ACCENT: Color32 = Color32::from_rgb(0x4c, 0x9a, 0xff);
 pub const WARN: Color32 = Color32::from_rgb(0xf5, 0xb0, 0x41);
 
 pub const RADIUS: u8 = 6;
-pub const TILE_W: f32 = 176.0;
+pub const TILE_W: f32 = 192.0;
+pub const TILE_FOOT: f32 = 26.0;
+pub const TRANSPORT: f32 = 26.0;
 
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);

@@ -16,11 +16,17 @@ lance `real-live`. Les versions suivantes s'installent depuis le logiciel.
 |---|---|
 | `crates/rl-core` | Temps, budget mémoire, statistiques |
 | `crates/rl-gpu` | Compositeur (wgpu) |
+| `crates/rl-media` | Décodage vidéo (FFmpeg) |
 | `crates/rl-engine` | Moteur temps réel : entrées, programme |
 | `crates/rl-update` | Mise à jour depuis GitHub |
 | `app` | Interface (egui) |
 
 ## Compiler
+
+Il faut les bibliothèques de développement de FFmpeg 6.1 ou plus : paquets
+`libav*-dev` sous Linux, `brew install ffmpeg` sous macOS, ou une archive
+[BtbN « shared »](https://github.com/BtbN/FFmpeg-Builds/releases) désignée par
+la variable `FFMPEG_DIR` sous Windows.
 
 ```sh
 cargo run --release
@@ -33,3 +39,5 @@ Changer `version` dans `Cargo.toml`, ajouter la section dans `CHANGELOG.md`,
 pousser sur `main` : la release se construit et se publie toute seule.
 
 Projet développé avec l'aide de Claude (Anthropic).
+
+Real-Live utilise [FFmpeg](https://ffmpeg.org), sous licence LGPL, en bibliothèques séparées.

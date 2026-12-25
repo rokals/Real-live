@@ -2,6 +2,7 @@
 
 mod app;
 mod i18n;
+mod icons;
 mod logs;
 mod theme;
 mod update;

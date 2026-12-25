@@ -1,5 +1,17 @@
 # Journal des versions
 
+## 0.1.1
+
+La lecture vidéo.
+
+- Vidéos par le bouton « + Ajouter », par glisser-déposer ou « Ouvrir avec » : MP4, MOV, MKV, MXF, WebM…
+- Lecture, pause, boucle sans coupure et déplacement exact à l'image près
+- Une vidéo démarre en passant à l'antenne et s'arrête en la quittant
+- Couleurs respectées (BT.601, 709, 2020), 10 bits, alpha, vidéos de téléphone tournées
+- Images décodées envoyées au GPU sans copie, mémoire plafonnée à 512 Mo
+
+Les vidéos sont muettes pour l'instant : le son arrive en phase 4.
+
 ## 0.1.0
 
 Le socle.
