@@ -3,7 +3,7 @@ use crate::i18n::t;
 use crate::theme;
 use eframe::egui;
 use rl_update::Release;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
@@ -21,6 +21,7 @@ pub struct Updater {
     /// désigne l'ancien exécutable.
     exe: Option<PathBuf>,
     open: bool,
+    restart: bool,
 }
 
 impl Updater {
@@ -39,7 +40,7 @@ impl Updater {
             Ok(None) => log::info!("à jour"),
             Err(e) => log::warn!("recherche de mise à jour : {e}"),
         });
-        Self { state, exe: std::env::current_exe().ok(), open: false }
+        Self { state, exe: std::env::current_exe().ok(), open: false, restart: false }
     }
 
     fn start(&self, release: Release, ctx: &egui::Context) {
@@ -66,12 +67,17 @@ impl Updater {
         });
     }
 
-    fn restart(&self, ctx: &egui::Context) {
-        if let Some(exe) = &self.exe {
-            match std::process::Command::new(exe).spawn() {
-                Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                Err(e) => log::error!("redémarrage : {e}"),
-            }
+    /// Vrai une fois, quand l'utilisateur a demandé le redémarrage.
+    pub fn take_restart(&mut self) -> bool {
+        std::mem::take(&mut self.restart)
+    }
+
+    /// Lance la nouvelle version, sur le même projet.
+    pub fn relaunch(&self, project: Option<&Path>) {
+        if let Some(exe) = &self.exe
+            && let Err(e) = std::process::Command::new(exe).args(project).spawn()
+        {
+            log::error!("redémarrage : {e}");
         }
     }
 
@@ -125,7 +131,7 @@ impl Updater {
                             t("Redémarrer coupe la sortie en cours.", "Restarting cuts the current output."),
                         );
                         if ui.button(t("Redémarrer maintenant", "Restart now")).clicked() {
-                            self.restart(ctx);
+                            self.restart = true;
                         }
                     }
                     State::Failed(r, e) => {

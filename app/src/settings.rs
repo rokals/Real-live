@@ -5,6 +5,7 @@ use eframe::egui::{self, Rect, RichText, Sense, Shape, Stroke, pos2, vec2};
 use rl_engine::{Command, DEFAULT_BUDGET, Engine, Snapshot, VideoFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 
 const KEY: &str = "settings";
 /// Points gardés pour la courbe.
@@ -16,11 +17,18 @@ pub struct Settings {
     pub format: VideoFormat,
     pub budget_mb: usize,
     pub hardware_decoding: bool,
+    /// Projets récents, du plus neuf au plus vieux.
+    pub recent: Vec<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { format: VideoFormat::default(), budget_mb: DEFAULT_BUDGET >> 20, hardware_decoding: false }
+        Self {
+            format: VideoFormat::default(),
+            budget_mb: DEFAULT_BUDGET >> 20,
+            hardware_decoding: false,
+            recent: Vec::new(),
+        }
     }
 }
 
@@ -35,6 +43,12 @@ impl Settings {
         }
         s.budget_mb = s.budget_mb.clamp(64, 8192);
         s
+    }
+
+    pub fn remember(&mut self, project: &Path) {
+        self.recent.retain(|p| p != project);
+        self.recent.insert(0, project.to_path_buf());
+        self.recent.truncate(8);
     }
 
     pub fn save(&self, storage: &mut dyn eframe::Storage) {

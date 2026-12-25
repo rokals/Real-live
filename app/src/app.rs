@@ -1,7 +1,10 @@
+use crate::files::{self, Choice, Files};
 use crate::i18n::t;
-use crate::inputs::Inputs;
+use crate::inputs;
 use crate::inspector::Inspector;
 use crate::mixer::Mixer;
+use crate::multiview;
+use crate::project::Project;
 use crate::session::Session;
 use crate::settings::{Panel, Settings};
 use crate::textures::Textures;
@@ -10,16 +13,35 @@ use eframe::egui::{self, Align, Key, Layout, RichText};
 use rl_engine::{Command, Engine, Snapshot, SourceSpec, VideoFormat};
 use std::path::PathBuf;
 
+/// Action qui abandonnerait la session en cours : à confirmer d'abord.
+#[derive(Clone, PartialEq)]
+enum Leave {
+    New,
+    Open(PathBuf),
+    Quit,
+    Restart,
+}
+
 pub struct App {
     engine: Engine,
     session: Session,
     mixer: Mixer,
-    inputs: Inputs,
     inspector: Inspector,
     settings: Settings,
     panel: Panel,
     updater: Updater,
     textures: Textures,
+    files: Files,
+    multiview: bool,
+    /// Fichier du projet ouvert, et son contenu tel qu'enregistré.
+    path: Option<PathBuf>,
+    saved: Project,
+    /// Confirmation affichée.
+    asking: Option<Leave>,
+    /// Suite prévue une fois l'enregistrement fait.
+    after_save: Option<Leave>,
+    leaving: bool,
+    notice: Option<String>,
 }
 
 impl App {
@@ -46,31 +68,50 @@ impl App {
         settings.apply(&engine);
         let mut session = Session::default();
         // `real-live a.mp4 b.mov`, ou « Ouvrir avec » depuis l'explorateur.
-        let files: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()).collect();
-        if files.is_empty() {
+        let mut project = None;
+        for path in std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()) {
+            // Un chemin relatif ne vaudrait plus rien dans un projet enregistré.
+            let path = std::path::absolute(&path).unwrap_or(path);
+            match files::sort(path) {
+                Choice::Open(p) => project = Some(p),
+                Choice::Add(p) => _ = session.add_file(&engine, p),
+                _ => {}
+            }
+        }
+        if session.items.is_empty() && project.is_none() {
             let bars = session.add(&engine, SourceSpec::Bars);
             engine.send(Command::CutTo(Some(bars)));
         }
-        for path in files {
-            session.add_file(&engine, path);
-        }
-        Ok(Self {
+        let saved = Project::capture(&session, &engine.snapshot(), settings.format);
+        let mut app = Self {
             engine,
             session,
             mixer: Mixer::default(),
-            inputs: Inputs::default(),
             inspector: Inspector::default(),
             settings,
             panel: Panel::new(format!("{} · {:?}", info.name, info.backend)),
             updater: Updater::new(&cc.egui_ctx),
             textures: Textures::new(rs),
-        })
+            files: Files::default(),
+            multiview: false,
+            path: None,
+            saved,
+            asking: None,
+            after_save: None,
+            leaving: false,
+            notice: None,
+        };
+        if let Some(p) = project {
+            app.open(p);
+        }
+        Ok(app)
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("REAL-LIVE").strong().size(15.0));
             ui.separator();
+            self.file_menu(ui, snap);
             let format = &mut self.settings.format;
             egui::ComboBox::from_id_salt("format")
                 .selected_text(format.label())
@@ -87,9 +128,190 @@ impl App {
                 if ui.button(t("Réglages", "Settings")).clicked() {
                     self.panel.open = !self.panel.open;
                 }
+                let label = egui::Button::selectable(self.multiview, "Multiview");
+                if ui.add(label).clicked() {
+                    self.multiview = !self.multiview;
+                }
                 self.stats(ui, snap);
             });
         });
+    }
+
+    fn file_menu(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        ui.menu_button(t("Projet", "Project"), |ui| {
+            let item = |text, keys| egui::Button::new(text).shortcut_text(keys);
+            if ui.add(item(t("Nouveau", "New"), "Ctrl+N")).clicked() {
+                self.leave(Leave::New, snap);
+            }
+            if ui.add(item(t("Ouvrir…", "Open…"), "Ctrl+O")).clicked() {
+                self.files.open(ui.ctx());
+            }
+            let recent: Vec<_> = self.settings.recent.iter().filter(|p| p.exists()).cloned().collect();
+            if !recent.is_empty() {
+                ui.menu_button(t("Récents", "Recent"), |ui| {
+                    for p in recent {
+                        let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                        if ui.button(name).on_hover_text(p.display().to_string()).clicked() {
+                            self.leave(Leave::Open(p), snap);
+                        }
+                    }
+                });
+            }
+            ui.separator();
+            if ui.add(item(t("Enregistrer", "Save"), "Ctrl+S")).clicked() {
+                self.save_project(ui.ctx(), snap);
+            }
+            if ui.button(t("Enregistrer sous…", "Save as…")).clicked() {
+                self.files.save(ui.ctx());
+            }
+        })
+        .response
+        .on_hover_text(
+            self.path
+                .as_ref()
+                .map_or(t("Pas encore enregistré", "Not saved yet").into(), |p| p.display().to_string()),
+        );
+    }
+
+    fn is_dirty(&self, snap: &Snapshot) -> bool {
+        Project::capture(&self.session, snap, self.settings.format) != self.saved
+    }
+
+    /// Demande confirmation si quelque chose serait perdu ou coupé.
+    fn leave(&mut self, what: Leave, snap: &Snapshot) {
+        let live = snap.program.is_some() || matches!(what, Leave::Quit | Leave::Restart);
+        if live || self.is_dirty(snap) {
+            self.asking = Some(what);
+        } else {
+            self.proceed(what);
+        }
+    }
+
+    fn proceed(&mut self, what: Leave) {
+        match what {
+            Leave::New => {
+                self.engine.send(Command::Clear);
+                self.session = Session::default();
+                self.path = None;
+                self.saved = Project::capture(&self.session, &self.engine.snapshot(), self.settings.format);
+            }
+            Leave::Open(p) => self.open(p),
+            Leave::Restart => {
+                self.updater.relaunch(self.path.as_deref());
+                self.leaving = true;
+            }
+            Leave::Quit => self.leaving = true,
+        }
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        match Project::load(&path) {
+            Ok(p) => {
+                log::info!("projet : {}", path.display());
+                let missing = p.missing();
+                if !missing.is_empty() {
+                    self.notice = Some(format!(
+                        "{}\n\n{}\n\n{}",
+                        t("Fichiers introuvables :", "Missing files:"),
+                        missing.join("\n"),
+                        t(
+                            "Clic droit sur la vignette, puis « Changer de fichier ».",
+                            "Right-click the tile, then “Change file”."
+                        )
+                    ));
+                }
+                self.settings.format = p.format;
+                self.engine.send(Command::SetFormat(p.format));
+                self.saved = p.clone();
+                p.apply(&self.engine, &mut self.session);
+                self.engine.send(Command::Preview(self.session.items.first().map(|i| i.id)));
+                self.settings.remember(&path);
+                self.path = Some(path);
+            }
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    fn save_project(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        match self.path.clone() {
+            Some(p) => self.save_to(p, snap),
+            None => self.files.save(ctx),
+        }
+    }
+
+    fn save_to(&mut self, path: PathBuf, snap: &Snapshot) {
+        let project = Project::capture(&self.session, snap, self.settings.format);
+        match project.clone().save(&path) {
+            Ok(()) => {
+                self.saved = project;
+                self.settings.remember(&path);
+                self.path = Some(path);
+                if let Some(next) = self.after_save.take() {
+                    self.proceed(next);
+                }
+            }
+            Err(e) => {
+                self.after_save = None;
+                self.notice = Some(e);
+            }
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        if let Some(what) = self.asking.clone() {
+            let dirty = self.is_dirty(snap);
+            let modal = egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.heading(match what {
+                    Leave::New => t("Nouveau projet", "New project"),
+                    Leave::Open(_) => t("Ouvrir un autre projet", "Open another project"),
+                    Leave::Quit => t("Quitter Real-Live", "Quit Real-Live"),
+                    Leave::Restart => t("Redémarrer Real-Live", "Restart Real-Live"),
+                });
+                ui.colored_label(theme::WARN, t("L'antenne sera coupée.", "The program output will stop."));
+                if dirty {
+                    ui.label(t("Des changements ne sont pas enregistrés.", "Some changes are not saved."));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if dirty && ui.button(t("Enregistrer d'abord", "Save first")).clicked() {
+                        self.asking = None;
+                        self.after_save = Some(what.clone());
+                        self.save_project(ui.ctx(), snap);
+                    }
+                    let go = match (&what, dirty) {
+                        (Leave::Quit, true) => t("Quitter sans enregistrer", "Quit without saving"),
+                        (Leave::Quit, false) => t("Quitter", "Quit"),
+                        (Leave::Restart, true) => t("Redémarrer sans enregistrer", "Restart without saving"),
+                        (Leave::Restart, false) => t("Redémarrer", "Restart"),
+                        (_, true) => t("Ne pas enregistrer", "Don't save"),
+                        (_, false) => t("Continuer", "Continue"),
+                    };
+                    if ui.button(go).clicked() {
+                        self.asking = None;
+                        self.proceed(what);
+                    }
+                    if ui.button(t("Annuler", "Cancel")).clicked() {
+                        self.asking = None;
+                    }
+                });
+            });
+            if modal.should_close() {
+                self.asking = None;
+            }
+        }
+        if let Some(text) = &self.notice {
+            let mut close = false;
+            let modal = egui::Modal::new(egui::Id::unique("notice")).show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(text);
+                ui.add_space(8.0);
+                close = ui.button("OK").clicked();
+            });
+            if close || modal.should_close() {
+                self.notice = None;
+            }
+        }
     }
 
     fn stats(&self, ui: &mut egui::Ui, snap: &Snapshot) {
@@ -109,7 +331,20 @@ impl App {
         ui.label(format!("{:.2} {}", s.fps, t("i/s", "fps")));
     }
 
-    fn shortcuts(&self, ctx: &egui::Context, snap: &Snapshot) {
+    fn shortcuts(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        if self.asking.is_some() || self.notice.is_some() {
+            return;
+        }
+        let command = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
+        if command(Key::S) {
+            self.save_project(ctx, snap);
+        }
+        if command(Key::O) {
+            self.files.open(ctx);
+        }
+        if command(Key::N) {
+            self.leave(Leave::New, snap);
+        }
         // Un champ ou un bouton choisi au clavier garde ses touches.
         if ctx.memory(|m| m.focused().is_some()) {
             return;
@@ -146,8 +381,15 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let before = self.settings.clone();
         self.shortcuts(&ctx, &snap);
-        for path in self.inputs.collect_files(&ctx) {
-            self.session.add_file(&self.engine, path);
+        for choice in self.files.collect(&ctx) {
+            match choice {
+                Choice::Add(p) => _ = self.session.add_file(&self.engine, p),
+                Choice::Replace(id, p) => self.session.replace(&self.engine, id, p),
+                Choice::Open(p) => self.leave(Leave::Open(p), &snap),
+                Choice::Save(p) => self.save_to(p, &snap),
+                // Ne pas quitter plus tard, au prochain enregistrement.
+                Choice::SaveCancelled => self.after_save = None,
+            }
         }
         egui::Panel::top("top").show(ui, |ui| {
             ui.add_space(4.0);
@@ -156,11 +398,12 @@ impl eframe::App for App {
         });
         egui::Panel::bottom("inputs").exact_size(212.0).show(ui, |ui| {
             ui.add_space(6.0);
-            self.inputs.show(
+            inputs::show(
                 ui,
                 &self.engine,
                 &mut self.session,
                 &snap,
+                &self.files,
                 &mut self.inspector,
                 &mut self.textures,
             );
@@ -182,6 +425,22 @@ impl eframe::App for App {
             self.settings.apply(&self.engine);
         }
         self.updater.window(&ctx);
+        if self.updater.take_restart() {
+            self.leave(Leave::Restart, &snap);
+        }
+        if self.multiview {
+            self.multiview = multiview::window(&ctx, &mut self.session, &snap, &mut self.textures);
+        }
+        self.engine.send(Command::Monitoring(self.multiview));
+        // Fermer la fenêtre couperait l'antenne : on demande toujours.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.leaving {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.leave(Leave::Quit, &snap);
+        }
+        self.dialogs(&ctx, &snap);
+        if self.leaving {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.textures.collect();
     }
 

@@ -1,5 +1,16 @@
 # Journal des versions
 
+## 0.2.5
+
+Projets et multiview. Fin de la phase 2.
+
+- Projets `.reallive` : entrées, réglages, calques, incrustations, transitions et multiview
+- Un dossier de show déplacé ou copié sur un autre PC retrouve ses fichiers
+- Fichiers manquants signalés, et « Changer de fichier » sans perdre les réglages d'une entrée
+- Multiview dans sa fenêtre, plein écran sur un second moniteur (double-clic ou F11), quatre dispositions, contenu de chaque case au choix
+- Fermer la fenêtre, redémarrer ou changer de projet demande confirmation : l'antenne ne se coupe plus par accident
+- La mise à jour rouvre le projet en cours
+
 ## 0.2.4
 
 Fond vert et couleurs.

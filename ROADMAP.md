@@ -25,7 +25,7 @@ Règles valables pour toutes les versions :
 - [x] **0.2.2** Calques et PiP : position, taille, recadrage, bordure, opacité
 - [x] **0.2.3** Incrustations (canaux d'overlay) au-dessus du programme
 - [x] **0.2.4** Chroma key et luma key, corrections de couleur
-- [ ] **0.2.5** Multiview configurable, sauvegarde et ouverture de projets
+- [x] **0.2.5** Multiview configurable, sauvegarde et ouverture de projets
 
 ## Phase 3 — Entrées (0.3.x)
 

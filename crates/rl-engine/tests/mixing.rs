@@ -283,3 +283,32 @@ fn videos_follow_what_is_on_air_but_obey_the_operator() {
     r.settle();
     assert!(!r.media(v).playing);
 }
+
+#[test]
+fn replacing_a_source_keeps_its_place_and_settings() {
+    let Some(r) = rig() else { return };
+    let (a, _) = r.red_and_blue();
+    let config = InputConfig { placement: Placement::at(0.5, 0.5, 0.5), ..Default::default() };
+    r.send(Command::Configure(a, Box::new(config)));
+    r.send(Command::Replace(a, GREEN));
+    let at = r.pixels(false);
+    near(at(0.5, 0.5), [0, 255, 0]);
+    near(at(0.1, 0.5), [0, 0, 0]);
+    let s = r.engine.snapshot();
+    assert_eq!((s.program, s.inputs[0].id, s.inputs.len()), (Some(a), a, 2));
+}
+
+#[test]
+fn clear_then_restore_gives_back_the_same_numbers() {
+    let Some(r) = rig() else { return };
+    r.red_and_blue();
+    r.send(Command::TBar(0.4));
+    r.send(Command::Clear);
+    r.until("vide", |s| s.inputs.is_empty() && s.program.is_none() && s.transition.is_none());
+    near(r.pixels(false)(0.5, 0.5), [0, 0, 0]);
+    r.engine.restore(InputId(40), GREEN);
+    // Les numéros suivants ne doivent pas entrer en collision.
+    assert_eq!(r.engine.add(RED), InputId(41));
+    r.send(Command::CutTo(Some(InputId(40))));
+    near(r.pixels(false)(0.5, 0.5), [0, 255, 0]);
+}

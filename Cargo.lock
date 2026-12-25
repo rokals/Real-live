@@ -2905,7 +2905,7 @@ dependencies = [
 
 [[package]]
 name = "real-live"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "crossbeam-channel",
  "eframe",
@@ -2920,6 +2920,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sys-locale",
+ "tempfile",
  "winresource",
 ]
 
@@ -3029,14 +3030,14 @@ dependencies = [
 
 [[package]]
 name = "rl-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "rl-engine"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -3051,7 +3052,7 @@ dependencies = [
 
 [[package]]
 name = "rl-gpu"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "bytemuck",
  "pollster",
@@ -3060,7 +3061,7 @@ dependencies = [
 
 [[package]]
 name = "rl-media"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "ffmpeg-next",
  "libloading",
@@ -3072,7 +3073,7 @@ dependencies = [
 
 [[package]]
 name = "rl-update"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "flate2",
  "log",

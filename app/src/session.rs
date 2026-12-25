@@ -1,6 +1,7 @@
 //! Ce que l'utilisateur a préparé : entrées et réglages. L'interface en est la
 //! seule autrice ; chaque changement est aussitôt transmis au moteur.
 use crate::i18n::t;
+use crate::multiview::Multiview;
 use rl_engine::{
     Command, Engine, InputConfig, InputId, OVERLAYS, OverlayConfig, SourceSpec, TransitionConfig,
 };
@@ -18,6 +19,7 @@ pub struct Session {
     pub items: Vec<Item>,
     pub transition: TransitionConfig,
     pub overlays: [OverlayConfig; OVERLAYS],
+    pub multiview: Multiview,
 }
 
 impl Session {
@@ -29,6 +31,18 @@ impl Session {
 
     pub fn add_file(&mut self, engine: &Engine, path: PathBuf) -> InputId {
         self.add(engine, SourceSpec::File(path))
+    }
+
+    /// Change le fichier d'une entrée. Un nom resté automatique suit le fichier.
+    pub fn replace(&mut self, engine: &Engine, id: InputId, path: PathBuf) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            let spec = SourceSpec::File(path);
+            if item.name == default_name(&item.spec) {
+                item.name = default_name(&spec);
+            }
+            item.spec = spec.clone();
+            engine.send(Command::Replace(id, spec));
+        }
     }
 
     pub fn name(&self, id: Option<InputId>) -> String {
@@ -66,6 +80,7 @@ impl Session {
             config.source.take_if(|s| *s == id);
             self.set_overlay(engine, n, config);
         }
+        self.multiview.forget(id);
         engine.send(Command::Remove(id));
     }
 

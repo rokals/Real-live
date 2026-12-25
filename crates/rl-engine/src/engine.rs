@@ -28,6 +28,8 @@ pub const DEFAULT_BUDGET: usize = 512 << 20;
 pub enum Command {
     Add(InputId, SourceSpec),
     Remove(InputId),
+    /// Change le fichier d'une entrée en gardant tous ses réglages.
+    Replace(InputId, SourceSpec),
     /// Retire toutes les entrées et remet le mélangeur à zéro.
     Clear,
     Configure(InputId, Box<InputConfig>),
@@ -312,6 +314,18 @@ impl Worker {
                 self.inputs.retain(|i| i.id != id);
                 self.program.take_if(|p| *p == id);
                 self.preview.take_if(|p| *p == id);
+            }
+            Command::Replace(id, spec) => {
+                let mut new =
+                    Input::new(id, spec, &self.comp, self.thumb_size(), &self.budget, self.hardware);
+                if let Some(old) = self.input(id) {
+                    new.config = std::mem::take(&mut old.config);
+                    let looping = old.player.as_ref().is_some_and(|p| p.status().looping);
+                    if let Some(p) = &mut new.player {
+                        p.set_looping(looping);
+                    }
+                    *old = new;
+                }
             }
             Command::Clear => {
                 self.inputs.clear();

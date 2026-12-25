@@ -1,13 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod files;
 mod i18n;
 mod icons;
 mod inputs;
 mod inspector;
 mod logs;
 mod mixer;
+mod multiview;
 mod overlays;
+mod project;
 mod session;
 mod settings;
 mod textures;

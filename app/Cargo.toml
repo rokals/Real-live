@@ -19,5 +19,8 @@ sys-locale = "0.3"
 memory-stats = "1"
 rfd = "0.18"
 
+[dev-dependencies]
+tempfile = "3"
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

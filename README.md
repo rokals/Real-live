@@ -10,6 +10,17 @@ Mixeur vidéo pour le direct, en Rust. Windows et Linux, macOS à venir.
 Dézippe l'archive où tu veux (un dossier modifiable, pas `Program Files`) et
 lance `real-live`. Les versions suivantes s'installent depuis le logiciel.
 
+## Raccourcis
+
+| Touche | Action |
+|---|---|
+| 1 à 9 | Entrée en aperçu |
+| Espace | Coupe |
+| Entrée | Transition |
+| F1 à F4 | Incrustations |
+| Ctrl+S, Ctrl+O, Ctrl+N | Enregistrer, ouvrir, nouveau |
+| F11 ou double-clic (multiview) | Plein écran |
+
 ## Organisation
 
 | Dossier | Rôle |
