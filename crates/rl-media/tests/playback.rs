@@ -225,3 +225,100 @@ fn hardware_request_never_breaks_playback() {
     }
     assert_eq!(seen, (0..50).collect::<Vec<_>>());
 }
+
+fn kind(p: &mut Player) -> MediaKind {
+    let t = Instant::now();
+    loop {
+        p.advance(DT);
+        if let Some(i) = p.info() {
+            return i.kind;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", p.status());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn stills_are_images_whatever_the_container() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, args) in [
+        ("a.png", "-f lavfi -i color=red:s=640x360 -frames:v 1"),
+        ("a.jpg", "-f lavfi -i color=red:s=640x360 -frames:v 1"),
+        ("a.gif", "-f lavfi -i color=red:s=640x360 -frames:v 1"),
+        ("a.mp4", "-f lavfi -i color=red:s=640x360 -frames:v 1 -c:v mpeg4"),
+    ] {
+        let Some(path) = make(dir.path(), name, args) else { return };
+        let (mut p, _) = open(path);
+        p.set_looping(true);
+        p.set_playing(true);
+        frame(&mut p);
+        for _ in 0..40 {
+            step(&mut p);
+        }
+        let s = p.status();
+        assert_eq!(p.info().unwrap().kind, MediaKind::Image, "{name}");
+        assert!(!s.playing && !s.ended && s.late == 0, "{name} : {s:?}");
+    }
+}
+
+#[test]
+fn animated_gif_is_a_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(path) = make(dir.path(), "a.gif", "-f lavfi -i testsrc=s=64x64:r=10:d=1") else { return };
+    let (mut p, _) = open(path);
+    frame(&mut p);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(kind(&mut p), MediaKind::Video);
+}
+
+#[test]
+fn songs_are_audio_even_with_a_cover() {
+    let dir = tempfile::tempdir().unwrap();
+    let tone = "-f lavfi -i sine=d=3";
+    let Some(wav) = make(dir.path(), "a.wav", tone) else { return };
+    let cover = make(dir.path(), "c.png", "-f lavfi -i color=red:s=64x64 -frames:v 1").unwrap();
+    let args = format!(
+        "{tone} -i {} -map 0 -map 1 -c:a flac -c:v copy -disposition:v attached_pic",
+        cover.display()
+    );
+    let flac = make(dir.path(), "a.flac", &args).unwrap();
+    for path in [wav, flac] {
+        let (mut p, _) = open(path);
+        assert_eq!(kind(&mut p), MediaKind::Audio);
+        assert!((p.info().unwrap().duration - 3.0).abs() < 0.1);
+    }
+}
+
+#[test]
+fn huge_photo_is_reduced_but_keeps_its_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(path) = make(dir.path(), "a.jpg", "-f lavfi -i color=red:s=9000x3000 -frames:v 1") else {
+        return;
+    };
+    let (mut p, _) = open(path);
+    let f = frame(&mut p);
+    assert_eq!(f.size(), (4096, 1364));
+    let info = p.info().unwrap();
+    assert_eq!((info.width, info.height), (9000, 3000));
+    assert!((info.aspect - 3.0).abs() < 0.01);
+    assert!(f.image().full_range);
+}
+
+#[test]
+fn photo_taken_sideways_is_straightened() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(path) = make(dir.path(), "a.jpg", "-f lavfi -i color=red:s=640x360 -frames:v 1") else { return };
+    // Bloc EXIF minimal : une seule étiquette, Orientation = 6.
+    let mut exif =
+        b"\xff\xe1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0".to_vec();
+    exif.extend([0; 4]);
+    let mut jpeg = std::fs::read(&path).unwrap();
+    jpeg.splice(2..2, exif);
+    std::fs::write(&path, jpeg).unwrap();
+    let (mut p, _) = open(path);
+    frame(&mut p);
+    p.advance(DT);
+    let info = p.info().unwrap();
+    assert_eq!(info.quarter_turns, 1);
+    assert!((info.aspect - 360.0 / 640.0).abs() < 0.01);
+}

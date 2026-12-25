@@ -7,7 +7,7 @@ mod hardware;
 mod player;
 
 pub use frame::VideoFrame;
-pub use player::{MediaInfo, Phase, Player, Status};
+pub use player::{MediaInfo, MediaKind, Phase, Player, Status};
 
 /// À appeler une fois au démarrage.
 pub fn init() {

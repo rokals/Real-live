@@ -1,5 +1,13 @@
 # Journal des versions
 
+## 0.1.4
+
+- Images, vidéos et sons sont enfin distingués, d'après leur contenu et non leur extension
+- Une image n'a plus de boutons de lecture ni de boucle, et ne garde aucun décodeur en mémoire
+- Les fichiers son sont reconnus et rangés à part ; leur lecture arrive avec la phase 4
+- Photos prises de côté redressées, très grandes photos réduites avant d'aller au GPU
+- Menu « + Ajouter » séparé en Vidéo, Image et Son
+
 ## 0.1.3
 
 - Fonctionne sur un Windows neuf, sans installer les composants Visual C++

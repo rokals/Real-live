@@ -1,6 +1,6 @@
 use rl_core::MemoryBudget;
 use rl_gpu::{Compositor, Draw, Fill, Rect, SourceTexture, Target, fit};
-use rl_media::{Player, Status, VideoFrame};
+use rl_media::{MediaKind, Player, Status, VideoFrame};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -82,6 +82,12 @@ impl Input {
             }
         };
         vec![Draw::new(fill, Rect::FULL)]
+    }
+
+    /// Faux pour un son : il n'a rien à montrer à l'antenne.
+    pub fn has_picture(&self) -> bool {
+        let info = self.player.as_ref().and_then(|p| p.info());
+        info.is_none_or(|i| i.kind != MediaKind::Audio)
     }
 
     pub fn info(&self) -> InputInfo {

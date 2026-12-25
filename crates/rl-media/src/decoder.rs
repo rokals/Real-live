@@ -1,7 +1,7 @@
 use crate::convert::Converter;
 use crate::frame::VideoFrame;
 use crate::hardware;
-use crate::player::{MediaInfo, Phase, Queued, Shared};
+use crate::player::{MediaInfo, MediaKind, Phase, Queued, Shared};
 use ffmpeg_next::{Error, Packet, Rational, codec, ffi, format, frame, media};
 use rl_core::Permit;
 use std::path::Path;
@@ -16,17 +16,16 @@ const AHEAD_PAUSED: usize = 3;
 const GUARANTEED: usize = 2;
 /// Erreurs d'affilée tolérées du décodeur matériel avant de l'abandonner.
 const MAX_HARDWARE_ERRORS: u32 = 8;
+/// Plus grand côté envoyé au GPU. Les photos sont réduites avant : inutile
+/// d'occuper 100 Mo pour une image affichée en 1080p.
+const MAX_VIDEO_SIDE: u32 = 8192;
+const MAX_IMAGE_SIDE: u32 = 4096;
 
 pub(crate) fn run(path: &Path, hardware: bool, shared: &Arc<Shared>) {
     match Decoder::open(path, hardware) {
-        Ok(mut d) => {
-            {
-                let mut s = shared.state.lock().unwrap();
-                log::info!("{} : {:?}", path.display(), d.info);
-                s.info = Some(d.info.clone());
-                s.phase = Phase::Ready;
-                s.resync = true;
-            }
+        Ok(Opened::Audio(info)) => ready(path, shared, info),
+        Ok(Opened::Picture(mut d)) => {
+            ready(path, shared, d.info.clone());
             match d.serve(shared) {
                 Err(e) if d.info.hardware => {
                     log::warn!("{} : {e}, reprise en décodage logiciel", path.display());
@@ -42,9 +41,22 @@ pub(crate) fn run(path: &Path, hardware: bool, shared: &Arc<Shared>) {
     }
 }
 
+fn ready(path: &Path, shared: &Shared, info: MediaInfo) {
+    log::info!("{} : {info:?}", path.display());
+    let mut s = shared.state.lock().unwrap();
+    s.info = Some(info);
+    s.phase = Phase::Ready;
+    s.resync = true;
+}
+
 fn fail(path: &Path, shared: &Shared, e: Error) {
     log::error!("{} : {e}", path.display());
     shared.state.lock().unwrap().phase = Phase::Failed(e.to_string());
+}
+
+enum Opened {
+    Picture(Box<Decoder>),
+    Audio(MediaInfo),
 }
 
 struct Decoder {
@@ -75,9 +87,12 @@ enum Interrupt {
 }
 
 impl Decoder {
-    fn open(path: &Path, hardware: bool) -> Result<Self, Error> {
+    fn open(path: &Path, hardware: bool) -> Result<Opened, Error> {
         let mut input = format::input(path)?;
-        let stream = input.streams().best(media::Type::Video).ok_or(Error::StreamNotFound)?;
+        // La pochette d'un morceau est rangée comme une piste vidéo.
+        let cover = format::stream::Disposition::ATTACHED_PIC;
+        let picture = input.streams().best(media::Type::Video).filter(|s| !s.disposition().contains(cover));
+        let Some(stream) = picture else { return audio(&input).map(Opened::Audio) };
         let index = stream.index();
         let time_base = f64::from(stream.time_base());
         let start = match stream.start_time() {
@@ -119,11 +134,15 @@ impl Decoder {
         if quarter_turns % 2 == 1 {
             aspect = 1.0 / aspect;
         }
+        // `image2`, `png_pipe`, `jpeg_pipe`… : les lecteurs d'images de FFmpeg.
+        let demuxer = input.format().name().to_string();
+        let still = demuxer.starts_with("image2") || demuxer.ends_with("_pipe");
         let info = MediaInfo {
+            kind: if still { MediaKind::Image } else { MediaKind::Video },
             width: w,
             height: h,
             fps,
-            duration,
+            duration: if still { 0.0 } else { duration },
             aspect,
             quarter_turns,
             hardware,
@@ -136,7 +155,7 @@ impl Decoder {
                 unsafe { (*s.as_mut_ptr()).discard = ffi::AVDiscard::AVDISCARD_ALL };
             }
         }
-        Ok(Self {
+        Ok(Opened::Picture(Box::new(Self {
             input,
             decoder,
             converter: Converter::default(),
@@ -148,7 +167,7 @@ impl Decoder {
             draining: false,
             errors: 0,
             end: 0.0,
-        })
+        })))
     }
 
     /// Alimente la file jusqu'à l'arrêt du lecteur.
@@ -196,6 +215,12 @@ impl Decoder {
                         }
                     }
                     let still = emitted <= 1 && target == 0.0;
+                    if still && self.info.kind == MediaKind::Video {
+                        // Une seule image dans un conteneur vidéo : c'est une image.
+                        self.info.kind = MediaKind::Image;
+                        self.info.duration = 0.0;
+                        self.publish(shared);
+                    }
                     match self.wait_at_end(shared, generation, still) {
                         Some(Interrupt::Stop) => return Ok(()),
                         Some(Interrupt::Seek) => continue,
@@ -210,10 +235,31 @@ impl Decoder {
             };
             skipped = None;
             emitted += 1;
+            if self.info.kind == MediaKind::Image {
+                self.orient(&next.frame);
+                self.publish(shared);
+                // Une fois l'image livrée, le décodeur ne sert plus : autant le libérer.
+                return self.push(shared, next, offset, generation).map(|_| ());
+            }
             if let Err(Interrupt::Stop) = self.push(shared, next, offset, generation)? {
                 return Ok(());
             }
         }
+    }
+
+    fn publish(&self, shared: &Shared) {
+        let mut s = shared.state.lock().unwrap();
+        s.info = Some(self.info.clone());
+        s.info_changed = true;
+    }
+
+    /// Redresse une photo selon l'orientation notée par l'appareil.
+    fn orient(&mut self, frame: &frame::Video) {
+        let turns = photo_turns(frame);
+        if turns % 2 == 1 {
+            self.info.aspect = 1.0 / self.info.aspect;
+        }
+        self.info.quarter_turns = (self.info.quarter_turns + turns) % 4;
     }
 
     /// Image suivante, `None` en fin de fichier.
@@ -290,7 +336,8 @@ impl Decoder {
         offset: f64,
         generation: u64,
     ) -> Result<Result<(), Interrupt>, Error> {
-        let frame = match self.converter.run(decoded.frame) {
+        let limit = if self.info.kind == MediaKind::Image { MAX_IMAGE_SIDE } else { MAX_VIDEO_SIDE };
+        let frame = match self.converter.run(decoded.frame, limit) {
             Ok(f) => f,
             Err(e) => {
                 log::warn!("conversion : {e}");
@@ -364,6 +411,48 @@ fn again(e: &Error) -> bool {
     matches!(e, Error::Other { errno } if *errno == ffmpeg_next::error::EAGAIN)
 }
 
+fn audio(input: &format::context::Input) -> Result<MediaInfo, Error> {
+    let stream = input.streams().best(media::Type::Audio).ok_or(Error::StreamNotFound)?;
+    Ok(MediaInfo {
+        kind: MediaKind::Audio,
+        width: 0,
+        height: 0,
+        fps: 0.0,
+        duration: (input.duration().max(0)) as f64 / ffi::AV_TIME_BASE as f64,
+        aspect: 1.0,
+        quarter_turns: 0,
+        codec: format!("{:?}", stream.parameters().id()).to_lowercase(),
+        hardware: false,
+    })
+}
+
+fn photo_turns(frame: &frame::Video) -> u8 {
+    // SAFETY: l'image est valide ; la matrice fait 9 entiers, vérifié par `size`.
+    unsafe {
+        let side = ffi::av_frame_get_side_data(
+            frame.as_ptr(),
+            ffi::AVFrameSideDataType::AV_FRAME_DATA_DISPLAYMATRIX,
+        );
+        if !side.is_null() && (*side).size >= 36 {
+            return quarter_turns((*side).data as *const i32);
+        }
+    }
+    // Avant FFmpeg 8, l'orientation EXIF n'est donnée qu'en texte.
+    match frame.metadata().get("Orientation").map(str::trim) {
+        Some("3") => 2,
+        Some("6") => 1,
+        Some("8") => 3,
+        _ => 0,
+    }
+}
+
+/// # Safety
+/// `matrix` doit désigner 9 entiers lisibles.
+unsafe fn quarter_turns(matrix: *const i32) -> u8 {
+    let degrees = unsafe { ffi::av_display_rotation_get(matrix) };
+    if degrees.is_nan() { 0 } else { (-degrees / 90.0).round().rem_euclid(4.0) as u8 }
+}
+
 /// Quarts de tour horaires demandés par le fichier (vidéos de téléphone).
 fn rotation(stream: &format::stream::Stream) -> u8 {
     // SAFETY: les données annexes appartiennent au flux, vivant pendant l'appel ;
@@ -378,7 +467,6 @@ fn rotation(stream: &format::stream::Stream) -> u8 {
         if side.is_null() || (*side).size < 36 {
             return 0;
         }
-        let degrees = ffi::av_display_rotation_get((*side).data as *const i32);
-        if degrees.is_nan() { 0 } else { (-degrees / 90.0).round().rem_euclid(4.0) as u8 }
+        quarter_turns((*side).data as *const i32)
     }
 }

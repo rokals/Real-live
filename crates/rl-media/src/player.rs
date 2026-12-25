@@ -5,8 +5,19 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
+/// Nature réelle du fichier, d'après son contenu et non son extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    /// Image fixe : ni lecture, ni durée.
+    Image,
+    Video,
+    /// Son seul, pochette éventuelle ignorée.
+    Audio,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaInfo {
+    pub kind: MediaKind,
     pub width: u32,
     pub height: u32,
     pub fps: f64,
@@ -64,6 +75,8 @@ pub(crate) struct State {
     pub stop: bool,
     /// Le décodeur a dû repartir : se recaler sur la prochaine image.
     pub resync: bool,
+    /// `info` a été corrigée après l'ouverture.
+    pub info_changed: bool,
 }
 
 pub(crate) struct Shared {
@@ -103,6 +116,7 @@ impl Player {
                 eof: false,
                 stop: false,
                 resync: false,
+                info_changed: false,
             }),
             wake: Condvar::new(),
             budget,
@@ -145,6 +159,9 @@ impl Player {
     }
 
     pub fn seek(&mut self, to: f64) {
+        if !self.is_video() {
+            return;
+        }
         let to = to.max(0.0);
         self.ended = false;
         self.position = to;
@@ -172,10 +189,13 @@ impl Player {
     /// Avance de `dt` secondes et rend l'image à montrer si elle change.
     pub fn advance(&mut self, dt: f64) -> Option<VideoFrame> {
         let mut s = self.shared.state.lock().unwrap();
-        if self.info.is_none() || s.resync {
+        if self.info.is_none() || s.resync || std::mem::take(&mut s.info_changed) {
             self.info = s.info.clone().map(Arc::new);
         }
         self.waiting_first |= std::mem::take(&mut s.resync);
+        if !self.waiting_first && !self.is_video() {
+            return None;
+        }
         let mut shown = None;
         if self.waiting_first {
             let q = s.queue.pop_front()?;
@@ -215,6 +235,11 @@ impl Player {
         Some(q.frame)
     }
 
+    /// Vrai aussi tant que le fichier n'est pas encore ouvert.
+    fn is_video(&self) -> bool {
+        self.info.as_ref().is_none_or(|i| i.kind == MediaKind::Video)
+    }
+
     pub fn info(&self) -> Option<&Arc<MediaInfo>> {
         self.info.as_ref()
     }
@@ -222,7 +247,7 @@ impl Player {
     pub fn status(&self) -> Status {
         Status {
             phase: self.shared.state.lock().unwrap().phase.clone(),
-            playing: self.playing,
+            playing: self.playing && self.is_video(),
             looping: self.looping,
             ended: self.ended,
             position: self.position,

@@ -8,4 +8,4 @@ mod pressure;
 pub use engine::{Command, DEFAULT_BUDGET, Engine, Snapshot, Stats};
 pub use input::{InputId, InputInfo, SourceSpec};
 pub use rl_core::{FrameRate, VideoFormat};
-pub use rl_media::{Phase, Status};
+pub use rl_media::{MediaInfo, MediaKind, Phase, Status};

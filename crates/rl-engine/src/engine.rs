@@ -239,7 +239,8 @@ impl Worker {
                 }
             }
             Command::Cut(id) => {
-                if id == self.program || id.is_some_and(|id| self.input(id).is_none()) {
+                if id == self.program || id.is_some_and(|id| !self.input(id).is_some_and(|i| i.has_picture()))
+                {
                     return;
                 }
                 // Une vidéo démarre en arrivant à l'antenne et s'arrête en la quittant.

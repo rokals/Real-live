@@ -5,7 +5,10 @@ use crate::{theme, update::Updater};
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, vec2};
 use eframe::wgpu;
-use rl_engine::{Command, Engine, InputId, InputInfo, Phase, Snapshot, SourceSpec, Status, VideoFormat};
+use rl_engine::{
+    Command, Engine, InputId, InputInfo, MediaInfo, MediaKind, Phase, Snapshot, SourceSpec, Status,
+    VideoFormat,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -134,9 +137,16 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("Entrées", "Inputs")).strong());
             ui.menu_button(t("+ Ajouter", "+ Add"), |ui| {
-                if ui.button(t("Vidéo…", "Video…")).clicked() {
-                    self.pick_files(ui.ctx());
+                for (label, extensions) in [
+                    (t("Vidéo…", "Video…"), VIDEO_EXTENSIONS),
+                    (t("Image…", "Image…"), IMAGE_EXTENSIONS),
+                    (t("Son…", "Sound…"), SOUND_EXTENSIONS),
+                ] {
+                    if ui.button(label).clicked() {
+                        self.pick_files(ui.ctx(), label.trim_end_matches('…'), extensions);
+                    }
                 }
+                ui.separator();
                 if ui.button(t("Mire animée", "Test bars")).clicked() {
                     self.engine.add(SourceSpec::Bars);
                 }
@@ -162,11 +172,11 @@ impl App {
     }
 
     /// Le sélecteur s'ouvre sur son propre fil : l'affichage continue derrière.
-    fn pick_files(&self, ctx: &egui::Context) {
+    fn pick_files(&self, ctx: &egui::Context, kind: &'static str, extensions: &'static [&'static str]) {
         let (tx, ctx) = (self.picked.0.clone(), ctx.clone());
         let pick = move || {
             let files = rfd::FileDialog::new()
-                .add_filter(t("Vidéos", "Videos"), VIDEO_EXTENSIONS)
+                .add_filter(kind, extensions)
                 .add_filter(t("Tous les fichiers", "All files"), &["*"])
                 .pick_files();
             for f in files.unwrap_or_default() {
@@ -190,8 +200,8 @@ impl App {
         }
     }
 
-    /// Lecture, boucle, barre de position et temps restant d'une vidéo.
-    fn transport(&self, ui: &mut egui::Ui, id: InputId, media: &Status, rect: Rect) {
+    /// Pied de vignette : seules les vidéos ont des commandes de lecture.
+    fn footer(&self, ui: &mut egui::Ui, id: InputId, media: &Status, rect: Rect) {
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 2.0))).id_salt(id));
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -206,6 +216,10 @@ impl App {
                     return;
                 }
             };
+            if info.kind != MediaKind::Video {
+                still_footer(ui, info);
+                return;
+            }
             let (icon, label) = if media.playing {
                 (Icon::Pause, t("Pause", "Pause"))
             } else {
@@ -267,8 +281,12 @@ impl App {
         }
         if let Some(media) = &input.media {
             let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
-            self.transport(ui, input.id, media, bottom);
-            if let Some(info) = &media.info {
+            self.footer(ui, input.id, media, bottom);
+            if media.info.as_ref().is_some_and(|i| i.kind == MediaKind::Audio) {
+                let area = Rect::from_center_size(top.center(), vec2(56.0, 40.0));
+                icons::draw(ui.painter(), area, Icon::Sound, theme::MUTED);
+            }
+            if let Some(info) = media.info.as_ref().filter(|i| i.kind == MediaKind::Video) {
                 response.clone().on_hover_text(format!(
                     "{}×{} · {:.2} {} · {} · {}",
                     info.width,
@@ -333,6 +351,23 @@ fn colors() -> [(&'static str, [u8; 3]); 4] {
     ]
 }
 
+/// Pied d'une image ou d'un son : sa nature et ce qu'il y a à en savoir.
+fn still_footer(ui: &mut egui::Ui, info: &MediaInfo) {
+    let (icon, text) = match info.kind {
+        MediaKind::Audio => (Icon::Sound, format!("{}  {}", t("Son", "Sound"), clock(info.duration))),
+        _ => (Icon::Image, format!("Image  {}×{}", info.width, info.height)),
+    };
+    let (rect, _) = ui.allocate_exact_size(vec2(14.0, 12.0), Sense::hover());
+    icons::draw(ui.painter(), rect, icon, theme::MUTED);
+    let label = ui.label(RichText::new(text).color(theme::MUTED).size(11.0));
+    if info.kind == MediaKind::Audio {
+        label.on_hover_text(t("La lecture du son arrive en 0.4.0", "Sound playback comes in 0.4.0"));
+    }
+}
+
+const IMAGE_EXTENSIONS: &[&str] =
+    &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "tga", "gif", "psd", "avif", "jxl", "exr"];
+const SOUND_EXTENSIONS: &[&str] = &["wav", "mp3", "flac", "ogg", "opus", "m4a", "aac", "aif", "aiff", "wma"];
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "mov", "mkv", "avi", "webm", "m4v", "mxf", "mts", "m2ts", "ts", "mpg", "mpeg", "wmv", "flv", "vob",
 ];
