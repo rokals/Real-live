@@ -75,3 +75,36 @@ fn video_plays_on_air_and_pauses_off_air() {
     e.send(Command::Remove(video));
     wait_for(&e, "mémoire rendue", |s| s.inputs.is_empty() && s.stats.buffered == 0);
 }
+
+/// Ajouter et retirer des vidéos toute une soirée ne doit rien laisser derrière.
+#[test]
+fn no_leak_when_inputs_come_and_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v.mp4");
+    let made = std::process::Command::new("ffmpeg")
+        .args("-v error -f lavfi -i testsrc2=s=1280x720:r=25:d=2 -c:v mpeg4 -pix_fmt yuv420p".split(' '))
+        .arg(&path)
+        .status();
+    if made.is_err() {
+        return;
+    }
+    let Some((device, queue)) = rl_gpu::headless_device() else { return };
+    let e = Engine::start(device, queue, VideoFormat::new(320, 180, 50, 1), || {});
+    let ram = || memory_stats::memory_stats().unwrap().physical_mem >> 20;
+    let mut warm = 0;
+    for round in 0..60 {
+        let id = e.add(SourceSpec::File(path.clone()));
+        e.send(Command::Cut(Some(id)));
+        wait_for(&e, "lecture", |s| {
+            s.inputs.first().and_then(|i| i.media.as_ref()).is_some_and(|m| m.position > 0.0)
+        });
+        e.send(Command::Remove(id));
+        wait_for(&e, "retrait", |s| s.inputs.is_empty() && s.stats.buffered == 0);
+        if round == 19 {
+            warm = ram();
+        }
+    }
+    let end = ram();
+    eprintln!("RAM : {warm} Mo après 20 tours, {end} Mo après 60");
+    assert!(end < warm + 40, "{warm} → {end} Mo");
+}

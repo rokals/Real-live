@@ -1,5 +1,15 @@
 # Journal des versions
 
+## 0.1.2
+
+Fin de la phase 1 : on mesure et on règle.
+
+- Panneau « Réglages » : courbe du temps de travail, images perdues, RAM, carte graphique utilisée
+- Mémoire des vidéos réglable de 64 Mo à 4 Go
+- Décodage par la carte graphique, expérimental et désactivé par défaut ; retour automatique au processeur en cas de refus
+- Si la machine peine, l'interface ralentit d'elle-même pour laisser la priorité à l'antenne
+- Les pertes d'images du démarrage ne faussent plus le compteur
+
 ## 0.1.1
 
 La lecture vidéo.

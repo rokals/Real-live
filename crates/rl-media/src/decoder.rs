@@ -1,5 +1,6 @@
 use crate::convert::Converter;
 use crate::frame::VideoFrame;
+use crate::hardware;
 use crate::player::{MediaInfo, Phase, Queued, Shared};
 use ffmpeg_next::{Error, Packet, Rational, codec, ffi, format, frame, media};
 use rl_core::Permit;
@@ -13,18 +14,28 @@ const AHEAD_PLAYING: usize = 8;
 const AHEAD_PAUSED: usize = 3;
 /// Toujours accordées, même budget épuisé : sinon la source se figerait.
 const GUARANTEED: usize = 2;
+/// Erreurs d'affilée tolérées du décodeur matériel avant de l'abandonner.
+const MAX_HARDWARE_ERRORS: u32 = 8;
 
-pub(crate) fn run(path: &Path, shared: &Arc<Shared>) {
-    match Decoder::open(path) {
+pub(crate) fn run(path: &Path, hardware: bool, shared: &Arc<Shared>) {
+    match Decoder::open(path, hardware) {
         Ok(mut d) => {
             {
                 let mut s = shared.state.lock().unwrap();
                 log::info!("{} : {:?}", path.display(), d.info);
                 s.info = Some(d.info.clone());
                 s.phase = Phase::Ready;
+                s.resync = true;
             }
-            if let Err(e) = d.serve(shared) {
-                fail(path, shared, e);
+            match d.serve(shared) {
+                Err(e) if d.info.hardware => {
+                    log::warn!("{} : {e}, reprise en décodage logiciel", path.display());
+                    drop(d);
+                    shared.state.lock().unwrap().queue.clear();
+                    run(path, false, shared);
+                }
+                Err(e) => fail(path, shared, e),
+                Ok(()) => {}
             }
         }
         Err(e) => fail(path, shared, e),
@@ -46,6 +57,7 @@ struct Decoder {
     frame_time: f64,
     info: MediaInfo,
     draining: bool,
+    errors: u32,
     /// Fin de la dernière image sortie, en temps du média.
     end: f64,
 }
@@ -63,7 +75,7 @@ enum Interrupt {
 }
 
 impl Decoder {
-    fn open(path: &Path) -> Result<Self, Error> {
+    fn open(path: &Path, hardware: bool) -> Result<Self, Error> {
         let mut input = format::input(path)?;
         let stream = input.streams().best(media::Type::Video).ok_or(Error::StreamNotFound)?;
         let index = stream.index();
@@ -92,6 +104,8 @@ impl Decoder {
             kind: codec::threading::Type::Frame,
             count: wanted.min(cores),
         });
+        // SAFETY: contexte valide, ouvert à la ligne suivante.
+        let hardware = hardware && unsafe { hardware::attach(context.as_mut_ptr()) };
         let decoder = context.decoder().video()?;
 
         let (w, h) = (decoder.width(), decoder.height());
@@ -112,6 +126,7 @@ impl Decoder {
             duration,
             aspect,
             quarter_turns,
+            hardware,
             codec: decoder.codec().map(|c| c.name().to_string()).unwrap_or_default(),
         };
         // Ne pas lire pour rien le son et les autres pistes.
@@ -131,6 +146,7 @@ impl Decoder {
             frame_time: 1.0 / fps,
             info,
             draining: false,
+            errors: 0,
             end: 0.0,
         })
     }
@@ -206,6 +222,8 @@ impl Decoder {
         loop {
             match self.decoder.receive_frame(&mut out) {
                 Ok(()) => {
+                    self.errors = 0;
+                    let out = hardware::fetch(out)?;
                     let time = out
                         .timestamp()
                         .map_or(self.end, |t| (t as f64 * self.time_base - self.start).max(0.0));
@@ -214,7 +232,13 @@ impl Decoder {
                 }
                 Err(Error::Eof) => return Ok(None),
                 // Image abîmée : on continue, un direct ne s'arrête pas pour ça.
-                Err(e) if !again(&e) => log::warn!("décodage : {e}"),
+                Err(e) if !again(&e) => {
+                    log::warn!("décodage : {e}");
+                    self.errors += 1;
+                    if self.info.hardware && self.errors > MAX_HARDWARE_ERRORS {
+                        return Err(e);
+                    }
+                }
                 Err(_) => {}
             }
             if self.draining {
@@ -227,6 +251,10 @@ impl Decoder {
                         && !again(&e)
                     {
                         log::warn!("paquet ignoré : {e}");
+                        self.errors += 1;
+                        if self.info.hardware && self.errors > MAX_HARDWARE_ERRORS {
+                            return Err(e);
+                        }
                     }
                 }
                 Ok(()) => {}

@@ -3,6 +3,7 @@
 mod convert;
 mod decoder;
 mod frame;
+mod hardware;
 mod player;
 
 pub use frame::VideoFrame;

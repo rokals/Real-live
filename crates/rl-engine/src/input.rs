@@ -38,9 +38,15 @@ pub(crate) struct Input {
 }
 
 impl Input {
-    pub fn new(id: InputId, spec: SourceSpec, comp: &Compositor, budget: &MemoryBudget) -> Self {
+    pub fn new(
+        id: InputId,
+        spec: SourceSpec,
+        comp: &Compositor,
+        budget: &MemoryBudget,
+        hardware: bool,
+    ) -> Self {
         let player = match &spec {
-            SourceSpec::File(path) => Some(Player::open(path.clone(), budget.clone())),
+            SourceSpec::File(path) => Some(Player::open(path.clone(), budget.clone(), hardware)),
             _ => None,
         };
         let thumb = comp.create_target(THUMB_W, THUMB_H);

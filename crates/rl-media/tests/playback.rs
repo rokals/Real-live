@@ -57,7 +57,7 @@ fn first(p: &mut Player) -> i32 {
 fn open(path: PathBuf) -> (Player, MemoryBudget) {
     init();
     let b = MemoryBudget::new(64 << 20);
-    (Player::open(path, b.clone()), b)
+    (Player::open(path, b.clone(), false), b)
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn memory_stays_bounded_and_is_released() {
     init();
     // Budget nul : seul le minimum garanti passe, et la lecture marche quand même.
     let b = MemoryBudget::new(0);
-    let mut p = Player::open(path, b.clone());
+    let mut p = Player::open(path, b.clone(), false);
     p.set_playing(true);
     let mut seen = vec![first(&mut p)];
     let mut frame = 0;
@@ -209,4 +209,19 @@ fn phone_rotation() {
     let info = p.info().unwrap();
     assert_eq!(info.quarter_turns, 1);
     assert!((info.aspect - 360.0 / 640.0).abs() < 0.01);
+}
+
+/// Avec ou sans carte graphique capable, le résultat doit être le même.
+#[test]
+fn hardware_request_never_breaks_playback() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(path) = numbered(dir.path()) else { return };
+    init();
+    let mut p = Player::open(path, MemoryBudget::new(64 << 20), true);
+    p.set_playing(true);
+    let mut seen = vec![first(&mut p)];
+    for _ in 0..60 {
+        seen.extend(step(&mut p));
+    }
+    assert_eq!(seen, (0..50).collect::<Vec<_>>());
 }

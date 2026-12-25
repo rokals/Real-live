@@ -17,6 +17,8 @@ pub struct MediaInfo {
     /// Quarts de tour horaires à appliquer à l'affichage.
     pub quarter_turns: u8,
     pub codec: String,
+    /// Décodage confié à la carte graphique (demandé et accepté).
+    pub hardware: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +62,8 @@ pub(crate) struct State {
     pub looping: bool,
     pub eof: bool,
     pub stop: bool,
+    /// Le décodeur a dû repartir : se recaler sur la prochaine image.
+    pub resync: bool,
 }
 
 pub(crate) struct Shared {
@@ -86,7 +90,7 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn open(path: PathBuf, budget: MemoryBudget) -> Self {
+    pub fn open(path: PathBuf, budget: MemoryBudget, hardware: bool) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 queue: VecDeque::new(),
@@ -98,13 +102,15 @@ impl Player {
                 looping: false,
                 eof: false,
                 stop: false,
+                resync: false,
             }),
             wake: Condvar::new(),
             budget,
         });
         let worker = shared.clone();
-        let spawned =
-            std::thread::Builder::new().name("décodage".into()).spawn(move || decoder::run(&path, &worker));
+        let spawned = std::thread::Builder::new()
+            .name("décodage".into())
+            .spawn(move || decoder::run(&path, hardware, &worker));
         if let Err(e) = spawned {
             shared.state.lock().unwrap().phase = Phase::Failed(e.to_string());
         }
@@ -166,9 +172,10 @@ impl Player {
     /// Avance de `dt` secondes et rend l'image à montrer si elle change.
     pub fn advance(&mut self, dt: f64) -> Option<VideoFrame> {
         let mut s = self.shared.state.lock().unwrap();
-        if self.info.is_none() {
+        if self.info.is_none() || s.resync {
             self.info = s.info.clone().map(Arc::new);
         }
+        self.waiting_first |= std::mem::take(&mut s.resync);
         let mut shown = None;
         if self.waiting_first {
             let q = s.queue.pop_front()?;

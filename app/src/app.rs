@@ -1,5 +1,6 @@
 use crate::i18n::t;
 use crate::icons::{self, Icon};
+use crate::settings::{Panel, Settings};
 use crate::{theme, update::Updater};
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, vec2};
@@ -10,6 +11,8 @@ use std::path::PathBuf;
 
 pub struct App {
     engine: Engine,
+    settings: Settings,
+    panel: Panel,
     updater: Updater,
     textures: Textures,
     render_state: eframe::egui_wgpu::RenderState,
@@ -59,15 +62,12 @@ impl App {
                 log::error!("GPU : {message}");
             }
         }));
-        let format = cc
-            .storage
-            .and_then(|s| s.get_string("format"))
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .filter(|f| VideoFormat::PRESETS.contains(f))
-            .unwrap_or_default();
+        let settings = Settings::load(cc.storage);
         let ctx = cc.egui_ctx.clone();
-        let engine =
-            Engine::start(rs.device.clone(), rs.queue.clone(), format, move || ctx.request_repaint());
+        let engine = Engine::start(rs.device.clone(), rs.queue.clone(), settings.format, move || {
+            ctx.request_repaint()
+        });
+        settings.apply(&engine);
         // `real-live a.mp4 b.mov`, ou « Ouvrir avec » depuis l'explorateur.
         let files: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()).collect();
         if files.is_empty() {
@@ -79,6 +79,8 @@ impl App {
         }
         Ok(Self {
             engine,
+            settings,
+            panel: Panel::new(format!("{} · {:?}", info.name, info.backend)),
             updater: Updater::new(&cc.egui_ctx),
             textures: Textures::default(),
             render_state: rs,
@@ -90,22 +92,22 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("REAL-LIVE").strong().size(15.0));
             ui.separator();
-            let mut format = snap.format;
+            let format = &mut self.settings.format;
             egui::ComboBox::from_id_salt("format")
                 .selected_text(format.label())
                 .show_ui(ui, |ui| {
                     for f in VideoFormat::PRESETS {
-                        ui.selectable_value(&mut format, f, f.label());
+                        ui.selectable_value(format, f, f.label());
                     }
                 })
                 .response
                 .on_hover_text(t("Format du programme", "Program format"));
-            if format != snap.format {
-                self.engine.send(Command::SetFormat(format));
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.updater.button(ui);
                 ui.separator();
+                if ui.button(t("Réglages", "Settings")).clicked() {
+                    self.panel.open = !self.panel.open;
+                }
                 self.stats(ui, snap);
             });
         });
@@ -273,7 +275,7 @@ impl App {
                     info.height,
                     info.fps,
                     t("i/s", "fps"),
-                    info.codec,
+                    if info.hardware { format!("{} GPU", info.codec) } else { info.codec.clone() },
                     clock(info.duration)
                 ));
             }
@@ -359,6 +361,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let snap = self.engine.snapshot();
         let ctx = ui.ctx().clone();
+        let before = self.settings.clone();
         self.shortcuts(&ctx, &snap);
         self.add_files(&ctx);
         egui::Panel::top("top").show(ui, |ui| {
@@ -372,13 +375,16 @@ impl eframe::App for App {
         });
         let frame = egui::Frame::new().fill(theme::BG).inner_margin(12.0);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| self.program(ui, &snap));
+        self.panel.record(&snap);
+        self.panel.show(&ctx, &self.engine, &snap, &mut self.settings);
+        if self.settings != before {
+            self.settings.apply(&self.engine);
+        }
         self.updater.window(&ctx);
         self.textures.collect(&self.render_state);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if let Ok(s) = serde_json::to_string(&self.engine.snapshot().format) {
-            storage.set_string("format", s);
-        }
+        self.settings.save(storage);
     }
 }

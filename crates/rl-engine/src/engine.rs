@@ -1,4 +1,5 @@
 use crate::input::{Input, InputId, InputInfo, SourceSpec};
+use crate::pressure::Pressure;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use rl_core::{MemoryBudget, Rolling, Tick, Ticker, VideoFormat};
 use rl_gpu::{Compositor, Draw, Target};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 /// Cadence visée pour les vignettes : inutile de les rafraîchir à 50 i/s.
 const THUMB_FPS: f64 = 12.0;
 /// Plafond commun à toutes les images vidéo décodées d'avance.
-const DEFAULT_BUDGET: usize = 512 << 20;
+pub const DEFAULT_BUDGET: usize = 512 << 20;
 
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -24,6 +25,11 @@ pub enum Command {
     Loop(InputId, bool),
     /// Position en secondes dans le média.
     Seek(InputId, f64),
+    /// Plafond des images décodées d'avance, en octets.
+    SetBudget(usize),
+    /// Vaut pour les vidéos ouvertes ensuite.
+    SetHardwareDecoding(bool),
+    ResetStats,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -32,6 +38,8 @@ pub struct Stats {
     /// Images perdues faute de temps (processeur ou carte graphique en retard).
     pub dropped: u64,
     pub fps: f32,
+    /// Temps de travail de la dernière image, en ms.
+    pub last_ms: f32,
     /// Temps de travail du moteur par image, en ms.
     pub work_ms: f32,
     pub work_ms_max: f32,
@@ -39,6 +47,9 @@ pub struct Stats {
     pub jitter_ms: f32,
     /// Mémoire des images décodées d'avance, en octets.
     pub buffered: usize,
+    pub budget: usize,
+    /// L'interface est redessinée une image sur `ui_divider`.
+    pub ui_divider: u64,
 }
 
 /// Photo cohérente de l'état du moteur à une image donnée.
@@ -60,7 +71,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Démarre le moteur. `on_frame` est appelé après chaque image rendue.
+    /// Démarre le moteur. `on_frame` est appelé après chaque image, ou moins
+    /// souvent si la machine peine : c'est le signal pour redessiner l'interface.
     pub fn start(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -120,6 +132,12 @@ struct Worker {
     target: Target,
     inputs: Vec<Input>,
     budget: MemoryBudget,
+    hardware: bool,
+    /// Images restantes avant de compter les pertes : le démarrage est toujours chahuté.
+    warm_up: u32,
+    pressure: Pressure,
+    /// Images perdues à la dernière évaluation de la charge.
+    dropped_before: u64,
     stats: Stats,
     work: Rolling,
     late: Rolling,
@@ -140,6 +158,10 @@ impl Worker {
             target,
             inputs: Vec::new(),
             budget: MemoryBudget::new(DEFAULT_BUDGET),
+            hardware: false,
+            warm_up: window as u32,
+            pressure: Pressure::default(),
+            dropped_before: 0,
             stats: Stats::default(),
             work: Rolling::new(window),
             late: Rolling::new(window),
@@ -159,7 +181,7 @@ impl Worker {
                     Err(TryRecvError::Disconnected) => return,
                 }
             }
-            self.stats.dropped += tick.skipped;
+            let mut dropped = tick.skipped;
             // Les vidéos avancent du temps réellement écoulé, même si une image
             // est perdue : elles ne ralentissent jamais.
             let dt = self.format.rate.time_of(tick.skipped + 1);
@@ -171,9 +193,15 @@ impl Worker {
                     self.interval.push((begin - last).as_secs_f32());
                 }
             } else {
-                self.stats.dropped += 1;
+                dropped += 1;
             }
-            self.work.push(begin.elapsed().as_secs_f32() * 1000.0);
+            if self.warm_up > 0 {
+                self.warm_up -= 1;
+            } else {
+                self.stats.dropped += dropped;
+            }
+            self.stats.last_ms = begin.elapsed().as_secs_f32() * 1000.0;
+            self.work.push(self.stats.last_ms);
             self.late.push(tick.late.as_secs_f32() * 1000.0);
             let mean = self.interval.mean();
             self.stats.fps = if mean > 0.0 { 1.0 / mean } else { 0.0 };
@@ -181,10 +209,20 @@ impl Worker {
             self.stats.work_ms_max = self.work.max();
             self.stats.jitter_ms = self.late.max();
             self.stats.buffered = self.budget.used();
+            self.stats.budget = self.budget.limit();
+            let fps = self.format.rate.fps();
+            if self.warm_up == 0 && tick.index.is_multiple_of(fps.round() as u64) {
+                let dropped = self.stats.dropped.saturating_sub(self.dropped_before);
+                self.dropped_before = self.stats.dropped;
+                self.pressure.update(self.stats.work_ms * fps as f32 / 1000.0, dropped);
+            }
+            self.stats.ui_divider = self.pressure.divider();
             let snapshot = Arc::new(self.snapshot());
             // L'ancienne photo est lâchée hors du verrou.
             let _old = std::mem::replace(&mut *shared.lock().unwrap(), snapshot);
-            on_frame();
+            if tick.index.is_multiple_of(self.stats.ui_divider) {
+                on_frame();
+            }
         }
     }
 
@@ -192,7 +230,7 @@ impl Worker {
         match command {
             Command::Add(id, spec) => {
                 log::info!("entrée {} : {spec:?}", id.0);
-                self.inputs.push(Input::new(id, spec, &self.comp, &self.budget));
+                self.inputs.push(Input::new(id, spec, &self.comp, &self.budget, self.hardware));
             }
             Command::Remove(id) => {
                 self.inputs.retain(|i| i.id != id);
@@ -228,6 +266,12 @@ impl Worker {
             Command::Play(id, on) => self.with_player(id, |p| p.set_playing(on)),
             Command::Loop(id, on) => self.with_player(id, |p| p.set_looping(on)),
             Command::Seek(id, to) => self.with_player(id, |p| p.seek(to)),
+            Command::SetBudget(bytes) => self.budget.set_limit(bytes),
+            Command::SetHardwareDecoding(on) => self.hardware = on,
+            Command::ResetStats => {
+                self.stats.dropped = 0;
+                self.stats.frames = 0;
+            }
         }
     }
 

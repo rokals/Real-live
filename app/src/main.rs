@@ -4,6 +4,7 @@ mod app;
 mod i18n;
 mod icons;
 mod logs;
+mod settings;
 mod theme;
 mod update;
 
