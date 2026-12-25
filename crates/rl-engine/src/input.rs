@@ -1,4 +1,5 @@
 use crate::model::{InputConfig, InputId, SourceSpec};
+use crate::playlist::{ListPlayer, ListStatus};
 use rl_core::MemoryBudget;
 use rl_gpu::{Compositor, Draw, Fill, SourceTexture, Target};
 use rl_media::{Live, LiveStatus, MediaKind, Player, Status, VideoFrame};
@@ -13,6 +14,8 @@ pub struct InputInfo {
     pub media: Option<Status>,
     /// Présent pour les sources en direct.
     pub live: Option<LiveStatus>,
+    /// Présent pour les playlists.
+    pub list: Option<ListStatus>,
     /// Visible à l'antenne, y compris comme calque ou incrustation.
     pub on_air: bool,
     /// Rapport de l'image, une fois connu.
@@ -25,6 +28,7 @@ pub(crate) struct Input {
     pub config: InputConfig,
     pub thumb: Target,
     pub player: Option<Player>,
+    pub list: Option<ListPlayer>,
     live: Option<Live>,
     pub on_air: bool,
     /// Image la plus récente, pas encore envoyée au GPU.
@@ -45,6 +49,10 @@ impl Input {
             SourceSpec::File(path) => Some(Player::open(path.clone(), budget.clone(), hardware)),
             _ => None,
         };
+        let list = match &spec {
+            SourceSpec::List(l) => Some(ListPlayer::new(l.clone(), budget, hardware)),
+            _ => None,
+        };
         let live = match &spec {
             SourceSpec::Capture(c) => Some(Live::open(c.clone())),
             _ => None,
@@ -52,6 +60,7 @@ impl Input {
         Self {
             id,
             spec,
+            list,
             live,
             config: InputConfig::default(),
             thumb: comp.create_target(thumb.0, thumb.1),
@@ -65,6 +74,9 @@ impl Input {
     pub fn advance(&mut self, dt: f64) {
         if let Some(frame) = self.player.as_mut().and_then(|p| p.advance(dt)) {
             self.pending = Some(frame);
+        }
+        if let Some(l) = &mut self.list {
+            l.advance(dt);
         }
         if let Some(frame) = self.live.as_mut().and_then(Live::advance) {
             self.pending = Some(frame);
@@ -82,6 +94,9 @@ impl Input {
         if let Some(frame) = self.pending.take() {
             SourceTexture::upload(&mut self.texture, comp, &frame.image());
         }
+        if let Some(l) = &mut self.list {
+            l.upload(comp);
+        }
     }
 
     /// Image propre de l'entrée et son rapport ; rien si elle n'est pas prête.
@@ -92,7 +107,7 @@ impl Input {
                 let [r, g, b] = c.map(|v| v as f32 / 255.0);
                 (Fill::Color([r, g, b, 1.0]), output)
             }
-            SourceSpec::Scene => return None,
+            SourceSpec::Scene | SourceSpec::List(_) => return None,
             // Signal perdu : la dernière image reste, mieux qu'un noir à l'antenne.
             SourceSpec::Capture(_) => {
                 let aspect = self.live.as_ref()?.status().aspect;
@@ -104,6 +119,14 @@ impl Input {
                 (Fill::Video { texture, quarter_turns: info.quarter_turns }, info.aspect)
             }
         })
+    }
+
+    /// Images à empiler, du fond vers l'avant : (image, rapport, opacité).
+    fn pictures(&self, output: f32, seconds: f32) -> Vec<(Fill<'_>, f32, f32)> {
+        match &self.list {
+            Some(l) => l.pictures(),
+            None => self.picture(output, seconds).map(|(f, a)| (f, a, 1.0)).into_iter().collect(),
+        }
     }
 
     /// Faux pour un son : il n'a rien à montrer à l'antenne.
@@ -122,8 +145,10 @@ impl Input {
             on_air: self.on_air,
             aspect: match &live {
                 Some(l) => Some(l.aspect),
+                None if self.list.is_some() => self.list.as_ref().and_then(ListPlayer::aspect),
                 None => self.player.as_ref().and_then(|p| p.info()).map(|i| i.aspect),
             },
+            list: self.list.as_ref().map(ListPlayer::status),
             live,
         }
     }
@@ -140,21 +165,24 @@ pub(crate) fn placed<'a>(
     placement: &crate::model::Placement,
     output: f32,
     seconds: f32,
-) -> Option<Draw<'a>> {
-    let (fill, aspect) = input.picture(output, seconds)?;
-    let mut draw = placement.draw(fill, aspect, output);
-    draw.adjust = input.config.adjust.gpu();
-    draw.key = input.config.key.gpu();
-    Some(draw)
+) -> Vec<Draw<'a>> {
+    let draw = |(fill, aspect, opacity)| {
+        let mut draw = placement.draw(fill, aspect, output);
+        draw.adjust = input.config.adjust.gpu();
+        draw.key = input.config.key.gpu();
+        draw.opacity *= opacity;
+        draw
+    };
+    input.pictures(output, seconds).into_iter().map(draw).collect()
 }
 
 /// Tous les calques d'une entrée, du fond vers l'avant.
 pub(crate) fn scene(inputs: &[Input], id: Option<InputId>, output: f32, seconds: f32) -> Vec<Draw<'_>> {
     let Some(input) = find(inputs, id) else { return Vec::new() };
     let base = placed(input, &input.config.placement, output, seconds);
-    let layers = input.config.layers.iter().filter(|l| l.visible).filter_map(|l| {
-        let source = find(inputs, Some(l.source))?;
-        placed(source, &l.placement, output, seconds)
+    let layers = input.config.layers.iter().filter(|l| l.visible).flat_map(|l| {
+        let source = find(inputs, Some(l.source));
+        source.map_or(Vec::new(), |s| placed(s, &l.placement, output, seconds))
     });
     base.into_iter().chain(layers).collect()
 }

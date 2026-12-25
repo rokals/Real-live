@@ -1,5 +1,6 @@
 use crate::input::{Input, InputInfo, find, placed, scene};
-use crate::model::{InputConfig, InputId, OVERLAYS, OverlayConfig, SourceSpec, TransitionConfig};
+use crate::model::{InputConfig, InputId, OVERLAYS, OverlayConfig, Playlist, SourceSpec, TransitionConfig};
+use crate::playlist::ListPlayer;
 use crate::pressure::Pressure;
 use crate::transition::Transition;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
@@ -51,6 +52,10 @@ pub enum Command {
     SetFormat(VideoFormat),
     Play(InputId, bool),
     Loop(InputId, bool),
+    /// Change une playlist sans interrompre ce qui passe.
+    Edit(InputId, Playlist),
+    /// Passe à un fichier de la playlist.
+    GoTo(InputId, usize),
     /// Position en secondes dans le média.
     Seek(InputId, f64),
     /// Plafond des images décodées d'avance, en octets.
@@ -388,8 +393,21 @@ impl Worker {
                 self.last_frame = None;
             }
             Command::SetFormat(_) => {}
-            Command::Play(id, on) => self.with_player(id, |p| p.set_playing(on)),
-            Command::Loop(id, on) => self.with_player(id, |p| p.set_looping(on)),
+            Command::Play(id, on) => {
+                self.with_player(id, |p| p.set_playing(on));
+                self.with_list(id, |l| l.set_playing(on));
+            }
+            Command::Loop(id, on) => {
+                self.with_player(id, |p| p.set_looping(on));
+                self.with_list(id, |l| l.set_looping(on));
+            }
+            Command::Edit(id, list) => {
+                if let Some(i) = self.input(id).filter(|i| i.list.is_some()) {
+                    i.spec = SourceSpec::List(list.clone());
+                }
+                self.with_list(id, |l| l.edit(list));
+            }
+            Command::GoTo(id, n) => self.with_list(id, |l| l.go_to(n)),
             Command::Seek(id, to) => self.with_player(id, |p| p.seek(to)),
             Command::SetBudget(bytes) => self.budget.set_limit(bytes),
             Command::SetHardwareDecoding(on) => self.hardware = on,
@@ -407,6 +425,12 @@ impl Worker {
     fn with_player(&mut self, id: InputId, f: impl FnOnce(&mut Player)) {
         if let Some(p) = self.input(id).and_then(|i| i.player.as_mut()) {
             f(p);
+        }
+    }
+
+    fn with_list(&mut self, id: InputId, f: impl FnOnce(&mut ListPlayer)) {
+        if let Some(l) = self.input(id).and_then(|i| i.list.as_mut()) {
+            f(l);
         }
     }
 
@@ -537,6 +561,9 @@ impl Worker {
                     p.seek(0.0);
                 }
             }
+            if let Some(l) = i.list.as_mut().filter(|_| now != i.on_air) {
+                l.set_playing(now);
+            }
             i.on_air = now;
             i.set_tally(now, self.preview == Some(i.id));
         }
@@ -574,11 +601,11 @@ impl Worker {
             }
         };
         for o in self.overlays.iter().filter(|o| o.level > 0.0) {
-            if let Some(i) = find(inputs, o.config.source)
-                && let Some(mut d) = placed(i, &o.config.placement, aspect, seconds)
-            {
-                d.opacity *= o.level;
-                program.push(d);
+            if let Some(i) = find(inputs, o.config.source) {
+                program.extend(placed(i, &o.config.placement, aspect, seconds).into_iter().map(|mut d| {
+                    d.opacity *= o.level;
+                    d
+                }));
             }
         }
         if self.black_level > 0.0 {
@@ -624,7 +651,7 @@ fn stinger<'a>(inputs: &'a [Input], t: &Transition, aspect: f32, seconds: f32) -
     let mut draws = scene(inputs, if past { t.to } else { t.from }, aspect, seconds);
     // Avant la première image, la texture montre encore la fin du passage précédent.
     if position > 0.0 {
-        draws.extend(video.and_then(|i| placed(i, &i.config.placement, aspect, seconds)));
+        draws.extend(video.into_iter().flat_map(|i| placed(i, &i.config.placement, aspect, seconds)));
     }
     draws
 }

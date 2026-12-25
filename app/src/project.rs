@@ -11,7 +11,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// À augmenter si un ancien logiciel ne peut plus lire les nouveaux fichiers.
-const VERSION: u32 = 1;
+/// 2 : sources en direct et playlists (0.3).
+const VERSION: u32 = 2;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct SavedInput {
@@ -21,6 +22,9 @@ struct SavedInput {
     /// Chemin depuis le projet : un dossier complet reste utilisable ailleurs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relative: Option<PathBuf>,
+    /// Même chose pour chaque fichier d'une playlist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    relatives: Vec<Option<PathBuf>>,
     #[serde(default)]
     looping: bool,
     #[serde(default)]
@@ -44,7 +48,9 @@ impl Project {
     pub fn capture(session: &Session, snap: &Snapshot, format: VideoFormat) -> Self {
         let looping = |id| {
             let input = snap.inputs.iter().find(|i| i.id == id);
-            input.and_then(|i| i.media.as_ref()).is_some_and(|m| m.looping)
+            input.is_some_and(|i| {
+                i.media.as_ref().is_some_and(|m| m.looping) || i.list.is_some_and(|l| l.looping)
+            })
         };
         Self {
             version: VERSION,
@@ -57,6 +63,7 @@ impl Project {
                     name: i.name.clone(),
                     source: i.spec.clone(),
                     relative: None,
+                    relatives: Vec::new(),
                     looping: looping(i.id),
                     config: i.config.clone(),
                 })
@@ -70,8 +77,10 @@ impl Project {
     pub fn save(mut self, path: &Path) -> Result<(), String> {
         let folder = path.parent().unwrap_or(Path::new(""));
         for i in &mut self.inputs {
-            if let SourceSpec::File(f) = &i.source {
-                i.relative = f.strip_prefix(folder).ok().map(Path::to_path_buf);
+            let relative = |f: &PathBuf| f.strip_prefix(folder).ok().map(Path::to_path_buf);
+            i.relatives = i.source.files().iter().map(relative).collect();
+            if let SourceSpec::File(_) = &i.source {
+                i.relative = i.relatives.pop().flatten();
             }
         }
         let json = serde_json::to_string_pretty(&self).map_err(|e| e.to_string())?;
@@ -103,11 +112,11 @@ impl Project {
         project.inputs.retain(|i| seen.insert(i.id));
         let folder = path.parent().unwrap_or(Path::new(""));
         for i in &mut project.inputs {
-            if let (SourceSpec::File(f), Some(relative)) = (&mut i.source, i.relative.take())
-                && !f.exists()
-                && folder.join(&relative).exists()
-            {
-                *f = folder.join(relative);
+            let relatives = std::mem::take(&mut i.relatives).into_iter().chain([i.relative.take()]);
+            for (f, relative) in i.source.files_mut().iter_mut().zip(relatives) {
+                if let Some(moved) = relative.map(|r| folder.join(r)).filter(|m| !f.exists() && m.exists()) {
+                    *f = moved;
+                }
             }
         }
         Ok(project)
@@ -115,7 +124,7 @@ impl Project {
 
     /// Fichiers introuvables sur cette machine.
     pub fn missing(&self) -> Vec<String> {
-        let files = self.inputs.iter().filter(|i| matches!(&i.source, SourceSpec::File(f) if !f.exists()));
+        let files = self.inputs.iter().filter(|i| i.source.files().iter().any(|f| !f.exists()));
         files.map(|i| i.name.clone()).collect()
     }
 
@@ -149,7 +158,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rl_engine::{Key, KeyMode, Layer, Placement, TransitionKind};
+    use rl_engine::{Key, KeyMode, Layer, Placement, Playlist, TransitionKind};
 
     fn sample(file: PathBuf) -> Project {
         let input = |id, source| SavedInput {
@@ -157,6 +166,7 @@ mod tests {
             name: format!("Entrée {id}"),
             source,
             relative: None,
+            relatives: Vec::new(),
             looping: id == 2,
             config: InputConfig {
                 key: Key { mode: KeyMode::Chroma, ..Default::default() },
@@ -201,6 +211,23 @@ mod tests {
         assert!(p.missing().is_empty());
         std::fs::remove_file(new.join("videos/a.mp4")).unwrap();
         assert_eq!(Project::load(&new.join("show.reallive")).unwrap().missing(), ["Entrée 2"]);
+    }
+
+    #[test]
+    fn a_moved_playlist_finds_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("ancien"), dir.path().join("nouveau"));
+        std::fs::create_dir_all(&old).unwrap();
+        let elsewhere = dir.path().join("reste.png");
+        let files = vec![old.join("a.png"), elsewhere.clone(), old.join("b.png")];
+        files.iter().for_each(|f| std::fs::write(f, "x").unwrap());
+        let mut project = sample(files[0].clone());
+        project.inputs[0].source = SourceSpec::List(Playlist { files, ..Default::default() });
+        project.save(&old.join("show.reallive")).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        let p = Project::load(&new.join("show.reallive")).unwrap();
+        assert_eq!(p.inputs[0].source.files(), [new.join("a.png"), elsewhere, new.join("b.png")]);
+        assert!(p.missing().is_empty());
     }
 
     #[test]

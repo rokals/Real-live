@@ -15,8 +15,45 @@ pub enum SourceSpec {
     File(PathBuf),
     /// Carte d'acquisition, webcam…
     Capture(CaptureSpec),
+    /// Fichiers à la suite : playlist ou diaporama.
+    List(Playlist),
     /// Fond noir destiné à recevoir des calques.
     Scene,
+}
+
+impl SourceSpec {
+    /// Fichiers dont dépend cette source.
+    pub fn files(&self) -> &[PathBuf] {
+        match self {
+            Self::File(f) => std::slice::from_ref(f),
+            Self::List(l) => &l.files,
+            _ => &[],
+        }
+    }
+
+    pub fn files_mut(&mut self) -> &mut [PathBuf] {
+        match self {
+            Self::File(f) => std::slice::from_mut(f),
+            Self::List(l) => &mut l.files,
+            _ => &mut [],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Playlist {
+    pub files: Vec<PathBuf>,
+    /// Temps d'affichage de chaque image fixe.
+    pub image_ms: u32,
+    /// Fondu d'un fichier au suivant ; 0 pour une coupe.
+    pub fade_ms: u32,
+}
+
+impl Default for Playlist {
+    fn default() -> Self {
+        Self { files: Vec::new(), image_ms: 5000, fade_ms: 1000 }
+    }
 }
 
 /// Position d'une image dans la sortie. Les longueurs sont en fraction.

@@ -9,8 +9,8 @@ use crate::textures::Textures;
 use crate::theme;
 use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind, vec2};
 use rl_engine::{
-    Command, Engine, InputId, InputInfo, LiveStatus, MediaInfo, MediaKind, Phase, Signal, Snapshot,
-    SourceSpec, Status,
+    Command, Engine, InputId, InputInfo, ListStatus, LiveStatus, MediaInfo, MediaKind, Phase, Signal,
+    Snapshot, SourceSpec, Status,
 };
 
 /// Ce que l'utilisateur demande depuis une vignette.
@@ -39,6 +39,9 @@ pub fn show(
                 if ui.button(format!("{}…", kind.label())).clicked() {
                     files.add(ui.ctx(), kind);
                 }
+            }
+            if ui.button(t("Playlist, diaporama…", "Playlist, slideshow…")).clicked() {
+                files.list(ui.ctx(), None);
             }
             ui.separator();
             for kind in Live::ALL {
@@ -193,6 +196,10 @@ fn tile(
         let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
         live_footer(ui, input.id, live, bottom);
     }
+    if let Some(list) = &input.list {
+        let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
+        list_footer(ui, engine, input.id, list, bottom);
+    }
     if let Some(media) = &input.media {
         let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
         footer(ui, engine, input.id, media, bottom);
@@ -250,6 +257,43 @@ fn tile(
         }
     });
     action
+}
+
+/// Pied d'une playlist : où elle en est, et de quoi en changer.
+fn list_footer(ui: &mut egui::Ui, engine: &Engine, id: InputId, list: &ListStatus, rect: Rect) {
+    let mut ui =
+        ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 2.0))).id_salt((id, "list")));
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if list.count == 0 {
+            ui.colored_label(theme::MUTED, t("Playlist vide", "Empty playlist"));
+            return;
+        }
+        let step = |by: usize| Command::GoTo(id, (list.index + by) % list.count);
+        if icons::button(ui, Icon::Previous, theme::TEXT, t("Précédent", "Previous")).clicked() {
+            engine.send(step(list.count - 1));
+        }
+        let (icon, label) = if list.playing {
+            (Icon::Pause, t("Pause", "Pause"))
+        } else {
+            (Icon::Play, t("Lecture", "Play"))
+        };
+        if icons::button(ui, icon, theme::TEXT, label).clicked() {
+            engine.send(Command::Play(id, !list.playing));
+        }
+        if icons::button(ui, Icon::Next, theme::TEXT, t("Suivant", "Next")).clicked() {
+            engine.send(step(1));
+        }
+        let color = if list.looping { theme::ACCENT } else { theme::MUTED };
+        if icons::button(ui, Icon::Loop, color, t("Boucle", "Loop")).clicked() {
+            engine.send(Command::Loop(id, !list.looping));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let left = list.left.map(|l| format!("  -{}", clock(l))).unwrap_or_default();
+            let text = format!("{}/{}{left}", list.index + 1, list.count);
+            ui.label(RichText::new(text).color(theme::MUTED).monospace().size(11.0));
+        });
+    });
 }
 
 /// Pied d'une source en direct : le signal, ou ce qui cloche.

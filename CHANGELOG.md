@@ -1,5 +1,15 @@
 # Journal des versions
 
+## 0.3.5
+
+Playlists et diaporamas.
+
+- « + Ajouter → Playlist, diaporama… » : images et vidéos mélangées, dans l'ordre voulu
+- Durée des images et fondu entre deux réglables, boucle, précédent / suivant
+- La liste se modifie pendant qu'elle passe à l'antenne, sans coupure
+- Un fichier illisible est passé et signalé
+- Deux fichiers ouverts au plus : une longue liste ne remplit pas la mémoire
+
 ## 0.3.4
 
 Écran et réseau.

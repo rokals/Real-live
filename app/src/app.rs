@@ -11,7 +11,7 @@ use crate::settings::{Panel, Settings};
 use crate::textures::Textures;
 use crate::{theme, update::Updater};
 use eframe::egui::{self, Align, Key, Layout, RichText};
-use rl_engine::{Command, Engine, Snapshot, SourceSpec, VideoFormat};
+use rl_engine::{Command, Engine, Playlist, Snapshot, SourceSpec, VideoFormat};
 use std::path::PathBuf;
 
 /// Action qui abandonnerait la session en cours : à confirmer d'abord.
@@ -388,6 +388,13 @@ impl eframe::App for App {
             match choice {
                 Choice::Add(p) => _ = self.session.add_file(&self.engine, p),
                 Choice::Replace(id, p) => self.session.replace(&self.engine, id, SourceSpec::File(p)),
+                Choice::List(Some(id), f) => self.session.extend_list(&self.engine, id, f),
+                Choice::List(None, files) => {
+                    let list = SourceSpec::List(Playlist { files, ..Default::default() });
+                    let id = self.session.add(&self.engine, list);
+                    self.engine.send(Command::Preview(Some(id)));
+                    self.inspector.open(id);
+                }
                 Choice::Open(p) => self.leave(Leave::Open(p), &snap),
                 Choice::Save(p) => self.save_to(p, &snap),
                 // Ne pas quitter plus tard, au prochain enregistrement.
@@ -415,7 +422,7 @@ impl eframe::App for App {
         if self.inspector.is_open() {
             egui::Panel::right("inspector").resizable(false).exact_size(310.0).show(ui, |ui| {
                 ui.add_space(6.0);
-                self.inspector.show(ui, &self.engine, &mut self.session, &snap);
+                self.inspector.show(ui, &self.engine, &mut self.session, &snap, &self.files);
             });
         }
         let frame = egui::Frame::new().fill(theme::BG).inner_margin(12.0);

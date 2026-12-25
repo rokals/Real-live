@@ -7,6 +7,8 @@ pub enum Icon {
     Play,
     Pause,
     Loop,
+    Previous,
+    Next,
     Image,
     Sound,
     Cross,
@@ -32,6 +34,14 @@ pub fn draw(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
         Icon::Play => {
             let points = vec![r.left_top(), pos2(r.right(), r.center().y), r.left_bottom()];
             p.add(Shape::convex_polygon(points, color, Stroke::NONE));
+        }
+        Icon::Previous | Icon::Next => {
+            let next = matches!(icon, Icon::Next);
+            let (from, to) = if next { (r.left(), r.right() - 2.0) } else { (r.right(), r.left() + 2.0) };
+            let points = vec![pos2(from, r.top()), pos2(to, r.center().y), pos2(from, r.bottom())];
+            p.add(Shape::convex_polygon(points, color, Stroke::NONE));
+            let x = if next { r.right() - 2.0 } else { r.left() };
+            p.rect_filled(Rect::from_min_size(pos2(x, r.top()), vec2(2.0, r.height())), 0, color);
         }
         Icon::Pause => {
             for x in [r.left() + 0.5, r.right() - 3.5] {

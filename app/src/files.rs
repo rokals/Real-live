@@ -44,6 +44,8 @@ impl Kind {
 pub enum Choice {
     Add(PathBuf),
     Replace(InputId, PathBuf),
+    /// Nouvelle playlist, ou suite de celle désignée.
+    List(Option<InputId>, Vec<PathBuf>),
     Open(PathBuf),
     Save(PathBuf),
     /// Sélecteur d'enregistrement refermé sans rien choisir.
@@ -83,6 +85,19 @@ impl Files {
                 .pick_files();
             for f in files.unwrap_or_default() {
                 let _ = tx.send(Choice::Add(f));
+            }
+        });
+    }
+
+    pub fn list(&self, ctx: &egui::Context, to: Option<InputId>) {
+        self.run(ctx, move |tx| {
+            let extensions = [Kind::Image.extensions(), Kind::Video.extensions()].concat();
+            let files = rfd::FileDialog::new()
+                .add_filter(t("Images et vidéos", "Images and videos"), &extensions)
+                .add_filter(t("Tous les fichiers", "All files"), &["*"])
+                .pick_files();
+            if let Some(f) = files.filter(|f| !f.is_empty()) {
+                let _ = tx.send(Choice::List(to, f));
             }
         });
     }

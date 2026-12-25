@@ -1,4 +1,5 @@
 //! Réglages d'une entrée : position, calques. S'ouvre à droite à la demande.
+use crate::files::Files;
 use crate::i18n::t;
 use crate::icons::{self, Icon};
 use crate::session::Session;
@@ -6,13 +7,15 @@ use crate::textures::Textures;
 use crate::theme;
 use eframe::egui::{self, CursorIcon, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use rl_engine::{
-    Adjust, Command, Engine, InputConfig, InputId, Key, KeyMode, Layer, Placement, Snapshot, SourceSpec,
+    Adjust, Command, Engine, InputConfig, InputId, Key, KeyMode, Layer, ListStatus, Placement, Playlist,
+    Snapshot, SourceSpec,
 };
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Tab {
     #[default]
     Picture,
+    List,
     Layers,
     Key,
     Color,
@@ -22,6 +25,8 @@ enum Tab {
 pub struct Inspector {
     selected: Option<InputId>,
     tab: Tab,
+    /// Faux tant que l'entrée choisie n'a pas encore été montrée.
+    seen: bool,
     /// Calque choisi dans la liste.
     layer: usize,
     grab: Option<Grab>,
@@ -58,7 +63,14 @@ impl Inspector {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, engine: &Engine, session: &mut Session, snap: &Snapshot) {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        engine: &Engine,
+        session: &mut Session,
+        snap: &Snapshot,
+        files: &Files,
+    ) {
         let Some(index) = session.items.iter().position(|i| Some(i.id) == self.selected) else {
             self.selected = None;
             return;
@@ -73,7 +85,23 @@ impl Inspector {
                 self.selected = None;
             }
         });
+        let list = match &session.items[index].spec {
+            SourceSpec::List(l) => Some(l.clone()),
+            _ => None,
+        };
+        if !std::mem::replace(&mut self.seen, true) && list.is_some() {
+            self.tab = Tab::List;
+        }
+        if list.is_none() && self.tab == Tab::List {
+            self.tab = Tab::Picture;
+        }
         ui.horizontal(|ui| {
+            if list.is_some() {
+                // Un onglet de plus : on serre pour rester dans le panneau.
+                ui.spacing_mut().item_spacing.x = 1.0;
+                ui.spacing_mut().button_padding.x = 5.0;
+                ui.selectable_value(&mut self.tab, Tab::List, t("Liste", "List"));
+            }
             for (tab, label) in [
                 (Tab::Picture, "Image"),
                 (Tab::Layers, t("Calques", "Layers")),
@@ -90,6 +118,13 @@ impl Inspector {
                     theme::MUTED,
                     t("Une composition n'a que des calques.", "A scene only has layers."),
                 );
+            }
+            Tab::List => {
+                let Some(list) = list else { return };
+                let status = snap.inputs.iter().find(|i| i.id == id).and_then(|i| i.list);
+                if let Some(new) = list_editor(ui, engine, id, &list, status, files) {
+                    session.edit_list(engine, id, new);
+                }
             }
             Tab::Picture => placement_editor(ui, &mut config.placement),
             Tab::Layers => self.layers(ui, session, id, &mut config),
@@ -488,5 +523,86 @@ fn adjust_editor(ui: &mut egui::Ui, a: &mut Adjust) {
     ui.add_space(6.0);
     if ui.button(t("Tout remettre à zéro", "Reset all")).clicked() {
         *a = Adjust::default();
+    }
+}
+
+/// Contenu d'une playlist. Rend la nouvelle liste si elle a changé.
+fn list_editor(
+    ui: &mut egui::Ui,
+    engine: &Engine,
+    id: InputId,
+    list: &Playlist,
+    status: Option<ListStatus>,
+    files: &Files,
+) -> Option<Playlist> {
+    let mut new = list.clone();
+    ui.horizontal(|ui| {
+        if ui.button(t("+ Ajouter des fichiers…", "+ Add files…")).clicked() {
+            files.list(ui.ctx(), Some(id));
+        }
+        if ui.button(t("Trier", "Sort")).on_hover_text(t("Par nom de fichier", "By file name")).clicked() {
+            new.files.sort_by_key(|f| f.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+        }
+    });
+    ui.add_space(4.0);
+    egui::Grid::new("list times").num_columns(2).show(ui, |ui| {
+        ui.label(t("Durée d'une image", "Time per picture"));
+        seconds(ui, &mut new.image_ms, 500..=3_600_000);
+        ui.end_row();
+        ui.label(t("Fondu entre deux", "Crossfade"));
+        seconds(ui, &mut new.fade_ms, 0..=10_000);
+        ui.end_row();
+    });
+    ui.separator();
+    let last = new.files.len().saturating_sub(1);
+    let mut moved = None;
+    let mut removed = None;
+    for (n, file) in list.files.iter().enumerate() {
+        let name = file.file_name().unwrap_or(file.as_os_str()).to_string_lossy();
+        ui.push_id(n, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let on = status.is_some_and(|s| s.index == n);
+                let text = RichText::new(format!("{}  {name}", n + 1));
+                let row = egui::Button::selectable(on, text).truncate().right_text("");
+                let width = ui.available_width() - 68.0;
+                let r = ui.add_sized(vec2(width, 22.0), row);
+                if r.on_hover_text(t("Passer à ce fichier", "Go to this file")).clicked() {
+                    engine.send(Command::GoTo(id, n));
+                }
+                if icons::button(ui, Icon::Up, theme::MUTED, t("Plus tôt", "Earlier")).clicked() && n > 0 {
+                    moved = Some((n, n - 1));
+                }
+                if icons::button(ui, Icon::Down, theme::MUTED, t("Plus tard", "Later")).clicked() && n < last
+                {
+                    moved = Some((n, n + 1));
+                }
+                if icons::button(ui, Icon::Cross, theme::MUTED, t("Retirer", "Remove")).clicked() {
+                    removed = Some(n);
+                }
+            });
+        });
+    }
+    if let Some((a, b)) = moved {
+        new.files.swap(a, b);
+    }
+    if let Some(n) = removed {
+        new.files.remove(n);
+    }
+    if let Some(s) = status.filter(|s| s.skipped > 0) {
+        let text = t("Fichiers illisibles ou sans image, passés :", "Unreadable or audio files, skipped:");
+        ui.colored_label(theme::WARN, format!("{text} {}", s.skipped));
+    }
+    (new != *list).then_some(new)
+}
+
+fn seconds(ui: &mut egui::Ui, ms: &mut u32, range: std::ops::RangeInclusive<u32>) {
+    let mut value = *ms as f64 / 1000.0;
+    let range = *range.start() as f64 / 1000.0..=*range.end() as f64 / 1000.0;
+    if ui
+        .add(egui::DragValue::new(&mut value).range(range).speed(0.05).max_decimals(1).suffix(" s"))
+        .changed()
+    {
+        *ms = (value * 1000.0).round() as u32;
     }
 }

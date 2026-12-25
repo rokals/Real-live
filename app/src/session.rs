@@ -3,7 +3,7 @@
 use crate::i18n::t;
 use crate::multiview::Multiview;
 use rl_engine::{
-    Command, Engine, InputConfig, InputId, OVERLAYS, OverlayConfig, SourceSpec, TransitionConfig,
+    Command, Engine, InputConfig, InputId, OVERLAYS, OverlayConfig, Playlist, SourceSpec, TransitionConfig,
 };
 use std::path::PathBuf;
 
@@ -41,6 +41,22 @@ impl Session {
             }
             item.spec = spec.clone();
             engine.send(Command::Replace(id, spec));
+        }
+    }
+
+    pub fn edit_list(&mut self, engine: &Engine, id: InputId, list: Playlist) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.spec = SourceSpec::List(list.clone());
+            engine.send(Command::Edit(id, list));
+        }
+    }
+
+    /// Ajoute des fichiers au bout d'une playlist.
+    pub fn extend_list(&mut self, engine: &Engine, id: InputId, files: Vec<PathBuf>) {
+        let item = self.items.iter().find(|i| i.id == id);
+        if let Some(SourceSpec::List(mut list)) = item.map(|i| i.spec.clone()) {
+            list.files.extend(files);
+            self.edit_list(engine, id, list);
         }
     }
 
@@ -116,6 +132,7 @@ fn default_name(spec: &SourceSpec) -> String {
     match spec {
         SourceSpec::File(path) => path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
         SourceSpec::Capture(c) => c.name.clone(),
+        SourceSpec::List(_) => t("Playlist", "Playlist").into(),
         SourceSpec::Bars => t("Mire", "Bars").into(),
         SourceSpec::Scene => t("Composition", "Scene").into(),
         SourceSpec::Color(c) => {

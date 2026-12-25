@@ -332,3 +332,102 @@ fn a_live_source_goes_on_air_and_survives_a_cut_cable() {
     assert!(px[1] > 230 && px[0] < 30 && px[2] < 30, "{px:?}");
     r.until("retour", |s| signal(s) == Some(Signal::Live));
 }
+
+fn still(dir: &Path, name: &str, color: &str) -> Option<PathBuf> {
+    video(dir, name, &format!("-f lavfi -i color={color}:s=320x180 -frames:v 1"))
+}
+
+fn list(r: &Rig, files: Vec<PathBuf>, image_ms: u32, fade_ms: u32) -> InputId {
+    let id = r.engine.add(SourceSpec::List(Playlist { files, image_ms, fade_ms }));
+    r.until("liste", |s| s.inputs.iter().any(|i| i.id == id && i.aspect.is_some()));
+    id
+}
+
+impl Rig {
+    fn list(&self, id: InputId) -> ListStatus {
+        self.engine.snapshot().inputs.iter().find(|i| i.id == id).unwrap().list.unwrap()
+    }
+
+    fn until_index(&self, id: InputId, n: usize) {
+        self.until(&format!("fichier {n}"), |_| self.list(id).index == n);
+    }
+}
+
+#[test]
+fn playlist_runs_on_air_skips_bad_files_and_stops() {
+    let Some(r) = rig() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let Some(red) = still(dir.path(), "a.png", "red") else { return };
+    let blue =
+        video(dir.path(), "b.mp4", "-f lavfi -i color=blue:s=320x180:r=25:d=0.6 -c:v mpeg4 -q:v 1").unwrap();
+    let green = still(dir.path(), "d.png", "lime").unwrap();
+    let broken = dir.path().join("c.mp4");
+    std::fs::write(&broken, "pas une vidéo").unwrap();
+    let id = list(&r, vec![red, blue, broken, green], 500, 100);
+    // Hors antenne, elle attend.
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!((r.list(id).index, r.list(id).playing), (0, false));
+    r.send(Command::CutTo(Some(id)));
+    near(r.pixels(false)(0.5, 0.5), [255, 0, 0]);
+    r.until_index(id, 1);
+    r.until_index(id, 3);
+    r.until("fin", |_| !r.list(id).playing);
+    assert_eq!((r.list(id).index, r.list(id).skipped), (3, 1));
+    near(r.pixels(false)(0.5, 0.5), [0, 255, 0]);
+    // Relancée, elle repart du début.
+    r.send(Command::Play(id, true));
+    r.until_index(id, 0);
+    r.until_index(id, 1);
+}
+
+#[test]
+fn playlist_loops_and_can_be_edited_live() {
+    let Some(r) = rig() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let Some(red) = still(dir.path(), "a.png", "red") else { return };
+    let green = still(dir.path(), "b.png", "lime").unwrap();
+    let blue = still(dir.path(), "c.png", "blue").unwrap();
+    let id = list(&r, vec![red.clone(), green.clone()], 300, 0);
+    r.send(Command::Loop(id, true));
+    r.send(Command::CutTo(Some(id)));
+    r.until_index(id, 1);
+    r.until_index(id, 0);
+    r.send(Command::Play(id, false));
+    // Un ajout devant l'image montrée ne la dérange pas.
+    let shown = r.list(id).index;
+    let before = r.pixels(false)(0.5, 0.5);
+    let edit = |files| Command::Edit(id, Playlist { files, image_ms: 300, fade_ms: 0 });
+    r.send(edit(vec![blue.clone(), red, green.clone()]));
+    near(r.pixels(false)(0.5, 0.5), before);
+    assert_eq!(r.list(id).index, shown + 1);
+    r.send(Command::GoTo(id, 0));
+    r.until_index(id, 0);
+    near(r.pixels(false)(0.5, 0.5), [0, 0, 255]);
+    // Retirée de la liste, elle cède la place ; liste vide, plus rien.
+    r.send(edit(vec![green]));
+    r.settle();
+    r.until("remplacée", |_| r.pixels(false)(0.5, 0.5)[1] > 250);
+    r.send(edit(vec![]));
+    near(r.pixels(false)(0.5, 0.5), [0, 0, 0]);
+    r.send(edit(vec![blue]));
+    r.until("revenue", |_| r.pixels(false)(0.5, 0.5)[2] > 250);
+}
+
+#[test]
+fn slideshow_fades_without_a_dip() {
+    let Some(r) = rig() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let Some(a) = still(dir.path(), "a.png", "0x808080") else { return };
+    let b = still(dir.path(), "b.png", "0x808080").unwrap();
+    // Même gris, mais carré : ses côtés doivent s'effacer, pas le centre.
+    let c = video(dir.path(), "c.png", "-f lavfi -i color=0x808080:s=180x180 -frames:v 1").unwrap();
+    let id = list(&r, vec![a, b, c], 200, 800);
+    r.send(Command::CutTo(Some(id)));
+    let grey = r.pixels(false)(0.5, 0.5);
+    assert!(grey[0] > 100, "{grey:?}");
+    let t = Instant::now();
+    while r.list(id).playing && t.elapsed() < Duration::from_secs(10) {
+        near(r.pixels(false)(0.5, 0.5), grey);
+    }
+    near(r.pixels(false)(0.05, 0.5), [0, 0, 0]);
+}
