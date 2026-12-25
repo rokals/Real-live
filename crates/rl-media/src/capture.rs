@@ -2,6 +2,7 @@
 //! Couvre les clés et boîtiers USB, les webcams et toute carte dont le pilote
 //! s'annonce comme une source vidéo ordinaire.
 #![allow(clippy::unnecessary_cast)] // Le type des constantes de FFmpeg change selon le système.
+use crate::decklink;
 use crate::live::{Intake, Sink};
 use ffmpeg_next::{Dictionary, Packet, codec, ffi, format, frame, media};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,8 @@ use std::time::Duration;
 pub enum Driver {
     /// Source vidéo ordinaire du système.
     System,
+    /// Carte Blackmagic, par son interface native.
+    DeckLink,
     /// Générateur interne, pour les tests.
     Test,
 }
@@ -72,7 +75,8 @@ const SYSTEM: &CStr = if cfg!(windows) {
 
 /// Appareils branchés. Bloquant (jusqu'à quelques secondes) : hors de l'interface.
 pub fn devices() -> Vec<CaptureDevice> {
-    let mut list = Vec::new();
+    let mut list = decklink::devices();
+    let native = !list.is_empty();
     // SAFETY: FFmpeg alloue la liste, on la lit puis on la lui rend.
     unsafe {
         let format = ffi::av_find_input_format(SYSTEM.as_ptr());
@@ -91,6 +95,11 @@ pub fn devices() -> Vec<CaptureDevice> {
             }
             let text = |p: *const c_char| CStr::from_ptr(p).to_string_lossy().into_owned();
             let (id, name) = (text((*d).device_name), text((*d).device_description));
+            // Le pilote Blackmagic s'annonce aussi ici : son accès direct est meilleur.
+            let lower = name.to_lowercase();
+            if native && (lower.contains("decklink") || lower.contains("blackmagic")) {
+                continue;
+            }
             list.push(CaptureDevice { driver: Driver::System, name, id });
         }
         ffi::avdevice_free_list_devices(&mut found);
@@ -105,8 +114,10 @@ static LINES: Mutex<String> = Mutex::new(String::new());
 /// Formats annoncés par l'appareil, du plus intéressant au moins intéressant.
 /// Vide si l'appareil est déjà utilisé ou ne dit rien. Bloquant.
 pub fn modes(device: &CaptureDevice) -> Vec<CaptureMode> {
-    if device.driver != Driver::System {
-        return Vec::new();
+    match device.driver {
+        Driver::System => {}
+        Driver::DeckLink => return decklink::modes(device),
+        Driver::Test => return Vec::new(),
     }
     let _one = LISTING.lock().unwrap();
     LINES.lock().unwrap().clear();
@@ -264,6 +275,7 @@ fn options(mode: Option<&CaptureMode>) -> Dictionary<'static> {
 pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
     let error = |e: ffmpeg_next::Error| e.to_string();
     let input = match spec.driver {
+        Driver::DeckLink => return decklink::read(spec, sink),
         Driver::Test => open(c"lavfi", &spec.id, Dictionary::new()),
         Driver::System => {
             let device = CaptureDevice { driver: spec.driver, id: spec.id.clone(), name: spec.name.clone() };

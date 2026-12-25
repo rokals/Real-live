@@ -2,6 +2,7 @@
 
 mod capture;
 mod convert;
+mod decklink;
 mod decoder;
 mod deinterlace;
 mod frame;

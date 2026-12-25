@@ -5,9 +5,18 @@ use ffmpeg_next::{Error, Rational, ffi, filter, frame};
 /// devient du vrai 50 images par seconde, sans peigne ni perte de fluidité.
 pub(crate) struct Deinterlacer {
     graph: filter::Graph,
-    key: (Pixel, u32, u32),
+    key: Key,
     /// Unité des horodatages en sortie, en secondes.
     unit: f64,
+}
+
+/// Format, largeur, hauteur, espace couleur, plage.
+type Key = (Pixel, u32, u32, i32, i32);
+
+fn key(f: &frame::Video) -> Key {
+    // SAFETY: lecture de champs d'une image valide.
+    let (space, range) = unsafe { ((*f.as_ptr()).colorspace as i32, (*f.as_ptr()).color_range as i32) };
+    (f.format(), f.width(), f.height(), space, range)
 }
 
 #[allow(clippy::unnecessary_cast)] // Le type de la constante change selon le système.
@@ -18,9 +27,9 @@ pub(crate) fn is_interlaced(f: &frame::Video) -> bool {
 
 impl Deinterlacer {
     pub fn new(sample: &frame::Video, time_base: Rational) -> Result<Self, Error> {
-        let key = (sample.format(), sample.width(), sample.height());
+        let key = key(sample);
         let mut graph = filter::Graph::new();
-        let args = format!(
+        let mut args = format!(
             "video_size={}x{}:pix_fmt={}:time_base={}/{}:pixel_aspect=1/1",
             key.1,
             key.2,
@@ -28,6 +37,11 @@ impl Deinterlacer {
             time_base.numerator(),
             time_base.denominator()
         );
+        // Depuis FFmpeg 7, une couleur non annoncée est « corrigée » en route :
+        // les teintes seraient faussées.
+        if filter::version() >> 16 >= 10 {
+            args += &format!(":colorspace={}:range={}", key.3, key.4);
+        }
         let find = |name| filter::find(name).ok_or(Error::FilterNotFound);
         graph.add(&find("buffer")?, "in", &args)?;
         graph.add(&find("buffersink")?, "out", "")?;
@@ -39,7 +53,7 @@ impl Deinterlacer {
     }
 
     pub fn fits(&self, f: &frame::Video) -> bool {
-        self.key == (f.format(), f.width(), f.height())
+        self.key == key(f)
     }
 
     /// Images prêtes, chacune avec son instant en secondes. Le filtre a besoin

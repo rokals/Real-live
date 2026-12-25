@@ -30,7 +30,7 @@ Règles valables pour toutes les versions :
 ## Phase 3 — Entrées (0.3.x)
 
 - [x] **0.3.0** Cartes d'acquisition USB et webcams (DirectShow, V4L2), désentrelacement, reprise après débranchement
-- [ ] **0.3.1** Blackmagic DeckLink en accès direct
+- [x] **0.3.1** Blackmagic DeckLink en accès direct
 - [ ] **0.3.2** AJA en accès direct
 - [ ] **0.3.3** NDI en réception : découverte sur le réseau, alpha, tally
 - [ ] **0.3.4** Diaporamas, playlists

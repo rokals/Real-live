@@ -1,5 +1,15 @@
 # Journal des versions
 
+## 0.3.1
+
+Blackmagic.
+
+- Cartes DeckLink, UltraStudio et Intensity en accès direct, dès que le pilote Desktop Video est installé
+- Signal reconnu tout seul, y compris quand il change en pleine capture
+- SDI et HDMI, en progressif comme en entrelacé
+- Carte débranchée ou occupée signalée, reprise automatique
+- Couleurs exactes pour les signaux entrelacés (1080i) : elles étaient légèrement décalées
+
 ## 0.3.0
 
 Le direct.

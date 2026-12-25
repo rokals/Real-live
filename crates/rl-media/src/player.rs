@@ -191,6 +191,10 @@ impl Player {
         let mut s = self.shared.state.lock().unwrap();
         if self.info.is_none() || s.resync || std::mem::take(&mut s.info_changed) {
             self.info = s.info.clone().map(Arc::new);
+            if !self.is_video() {
+                // Prise un instant pour une vidéo : ses « retards » n'en étaient pas.
+                self.late = 0;
+            }
         }
         self.waiting_first |= std::mem::take(&mut s.resync);
         if !self.waiting_first && !self.is_video() {
