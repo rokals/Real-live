@@ -1,5 +1,6 @@
 //! Lecture de fichiers vidéo avec FFmpeg.
 
+mod aja;
 mod capture;
 mod convert;
 mod decklink;

@@ -1,5 +1,15 @@
 # Journal des versions
 
+## 0.3.2
+
+AJA.
+
+- Entrées SDI et HDMI des cartes KONA, Io et Corvid, avec le pilote AJA installé
+- Plusieurs entrées d'une même carte en même temps, chacune comme une source à part
+- Format lu sur le signal, repris tout seul s'il change ou disparaît
+- HDMI d'ordinateur (RVB) converti par la carte
+- UHD pas encore prise en charge sur AJA
+
 ## 0.3.1
 
 Blackmagic.

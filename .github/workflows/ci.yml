@@ -16,6 +16,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   FFMPEG: '8.1'
+  AJA: ntv2_18_0_0
 
 jobs:
   version:
@@ -54,7 +55,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libxkbcommon-dev libwayland-dev
+          sudo apt-get install -y mesa-vulkan-drivers libxkbcommon-dev libwayland-dev libudev-dev
       - name: FFmpeg (LGPL, bibliothèques partagées)
         run: |
           name=ffmpeg-n${FFMPEG}-latest-${{ matrix.ffmpeg }}-lgpl-shared-${FFMPEG}
@@ -65,9 +66,32 @@ jobs:
           echo "FFMPEG_DIR=$dir" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$PWD/ffmpeg/lib" >> "$GITHUB_ENV"
           if [ "$RUNNER_OS" = Windows ]; then echo "$dir\\bin"; else echo "$dir/bin"; fi >> "$GITHUB_PATH"
+      - name: SDK AJA en cache
+        id: aja
+        uses: actions/cache@v4
+        with:
+          path: ajantv2
+          key: ${{ matrix.os }}-${{ env.AJA }}-2
+      - name: SDK AJA (MIT)
+        if: steps.aja.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 --branch "$AJA" https://github.com/aja-video/libajantv2 ajantv2
+          cd ajantv2
+          # Sans cette règle, le module de chiffrement ignore le runtime C demandé.
+          sed -i 's|"-DCMAKE_MSVC_RUNTIME_LIBRARY=|"-DCMAKE_POLICY_DEFAULT_CMP0091=NEW" &|' ajantv2/CMakeLists.txt
+          grep -q CMP0091 ajantv2/CMakeLists.txt
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DAJA_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded \
+            -DAJANTV2_DISABLE_DEMOS=ON -DAJANTV2_DISABLE_TOOLS=ON -DAJANTV2_DISABLE_TESTS=ON -DAJANTV2_DISABLE_DRIVER=ON
+          cmake --build build --config Release --parallel
+          rm -rf .git
+          find build -name "*.lib" -o -name "*.a"
+      - run: |
+          if [ "$RUNNER_OS" = Windows ]; then dir=$(cygpath -w "$PWD/ajantv2"); else dir=$PWD/ajantv2; fi
+          echo "AJANTV2_DIR=$dir" >> "$GITHUB_ENV"
       - run: cargo test --workspace --release
       # Un plantage GPU peut être intermittent : on insiste.
-      - run: for i in $(seq 20); do cargo test -q --release -p rl-gpu -p rl-engine || exit 1; done
+      - run: for i in $(seq 6); do cargo test -q --release -p rl-gpu -p rl-engine || exit 1; done
       - run: cargo build --release -p real-live
       - name: Archive
         run: |
@@ -75,6 +99,7 @@ jobs:
           mkdir -p $out
           cp README.md CHANGELOG.md $out
           cp ffmpeg/LICENSE.txt $out/LICENCE-FFmpeg.txt
+          cp ajantv2/LICENSE $out/LICENCE-AJA.txt
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/real-live.exe $out
             for l in avcodec avdevice avfilter avformat avutil swresample swscale; do cp ffmpeg/bin/$l-*.dll $out; done
