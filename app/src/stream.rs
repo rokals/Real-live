@@ -154,6 +154,16 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    /// Destinations en cours, par numéro.
+    pub fn running(&self) -> Vec<u32> {
+        self.destinations.iter().filter(|d| d.on).map(|d| d.id).collect()
+    }
+
+    /// Relance celles-ci après une chute.
+    pub fn restart(&mut self, list: &[u32]) {
+        self.destinations.iter_mut().for_each(|d| d.on = list.contains(&d.id));
+    }
+
     /// Un encodage par programme, pour toutes ses destinations.
     fn streams(&self) -> Vec<Streaming> {
         let stream = |n| {

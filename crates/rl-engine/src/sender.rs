@@ -4,6 +4,7 @@ use crate::model::Route;
 use crossbeam_channel::{Sender, bounded};
 use rl_audio::{Frame, RATE};
 use rl_core::FrameRate;
+use rl_core::Hold;
 use rl_gpu::{Compositor, Picture, Readback, Target};
 use rl_media::{Destination, Shot, open_output};
 use std::collections::VecDeque;
@@ -53,7 +54,7 @@ impl Outgoing {
             let mut output = None;
             let mut retry: Option<Instant> = None;
             for (p, rate) in rx {
-                let sound: Vec<Frame> = heard.lock().unwrap().drain(..).collect();
+                let sound: Vec<Frame> = heard.hold().drain(..).collect();
                 if retry.is_some_and(|t| t.elapsed() < RETRY) {
                     continue;
                 }
@@ -79,18 +80,18 @@ impl Outgoing {
                 if let Err(e) = &sent {
                     output = None;
                     retry = Some(Instant::now());
-                    if *shared.lock().unwrap() != sent {
+                    if *shared.hold() != sent {
                         log::warn!("sortie {to:?} : {e}");
                     }
                 } else {
                     retry = None;
                 }
-                *shared.lock().unwrap() = sent;
+                *shared.hold() = sent;
             }
         };
         if let Err(e) = std::thread::Builder::new().name("sortie".into()).spawn(run) {
             log::error!("fil de sortie : {e}");
-            *state.lock().unwrap() = Err(e.to_string());
+            *state.hold() = Err(e.to_string());
         }
         Self { config, readback: Readback::default(), tx, carry: Vec::new(), sound, state }
     }
@@ -106,7 +107,7 @@ impl Outgoing {
         let (tx, sound, block) = (self.tx.clone(), self.sound.clone(), self.carry.clone());
         // Le son attend son image, le temps qu'elle revienne de la carte graphique.
         let sent = self.readback.copy(comp, target, move |p| {
-            let mut s = sound.lock().unwrap();
+            let mut s = sound.hold();
             s.extend(block);
             let extra = s.len().saturating_sub(SOUND);
             s.drain(..extra);
@@ -119,6 +120,6 @@ impl Outgoing {
     }
 
     pub fn status(&self) -> SendingStatus {
-        SendingStatus { to: self.config.to.clone(), state: self.state.lock().unwrap().clone() }
+        SendingStatus { to: self.config.to.clone(), state: self.state.hold().clone() }
     }
 }

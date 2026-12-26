@@ -10,10 +10,12 @@ use crate::sound::{Sound, SpeakerStatus};
 use crate::streaming::{Streamer, Streaming, StreamingStatus};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use rl_audio::Frame;
+use rl_core::Hold;
 use rl_core::{MemoryBudget, Rolling, Tick, Ticker, VideoFormat};
 use rl_gpu::{Compositor, Draw, Fill, Rect, Target};
 use rl_media::Player;
 use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -27,6 +29,9 @@ const MONITOR_FPS: f64 = 30.0;
 const MONITOR: (u32, u32) = (640, 360);
 /// Plafond commun à toutes les images vidéo décodées d'avance.
 pub const DEFAULT_BUDGET: usize = 512 << 20;
+
+/// Images ratées d'affilée avant de renoncer : l'état du moteur est alors perdu.
+const SLIPS: u32 = 25;
 
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -129,7 +134,7 @@ pub struct Viewer(Arc<Mutex<Arc<Snapshot>>>);
 
 impl Viewer {
     pub fn snapshot(&self) -> Arc<Snapshot> {
-        self.0.lock().unwrap().clone()
+        self.0.hold().clone()
     }
 }
 
@@ -281,81 +286,98 @@ impl Worker {
     }
 
     fn run(mut self, shared: Arc<Mutex<Arc<Snapshot>>>, on_frame: impl Fn(bool)) {
+        let mut slips = 0;
         loop {
             let tick = self.ticker.wait();
-            let begin = Instant::now();
-            loop {
-                match self.rx.try_recv() {
-                    Ok(c) => self.apply(c),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        // Les images en route retiendraient leurs sorties ouvertes.
-                        self.sending.clear();
-                        self.record(Vec::new());
-                        self.stream(Vec::new());
-                        let _ = self.comp.device().poll(wgpu::PollType::wait_indefinitely());
-                        // On ne part pas avant que les fichiers soient refermés.
-                        self.closing.iter_mut().for_each(Recordist::join);
-                        self.ending.drain(..).for_each(|t| _ = t.join());
-                        rl_media::farewell();
-                        return;
-                    }
-                }
+            // Une erreur sur une image ne coupe pas le programme : on passe à la suivante.
+            let step = AssertUnwindSafe(|| self.step(tick, &shared, &on_frame));
+            match catch_unwind(step) {
+                Ok(true) => slips = 0,
+                Ok(false) => return,
+                Err(_) => slips += 1,
             }
-            let mut dropped = tick.skipped;
-            // Les vidéos avancent du temps réellement écoulé, même si une image
-            // est perdue : elles ne ralentissent jamais.
-            let dt = self.format.rate.time_of(tick.skipped + 1);
-            self.advance(dt);
-            // Avant l'image : une carte graphique débordée ne coupe jamais le son.
-            self.sound.run(self.format.rate, tick.skipped + 1, &mut self.inputs, &mut self.mixes);
-            for s in &mut self.sending {
-                s.listen(Sound::of(s.config.route, &self.inputs, &self.mixes));
+            if slips >= SLIPS {
+                log::error!("moteur arrêté après {slips} erreurs d'affilée");
+                return;
             }
-            for r in &mut self.recordings {
-                let block = Sound::of(r.config.route, &self.inputs, &self.mixes);
-                r.listen(block, tick.skipped + 1);
-            }
-            for s in &mut self.streams {
-                let block = Sound::of(s.config.route, &self.inputs, &self.mixes);
-                s.listen(block, tick.skipped + 1);
-            }
-            if self.comp.ready() {
-                self.render(tick);
-                self.stats.frames += 1;
-                if let Some(last) = self.last_frame.replace(begin) {
-                    self.interval.push((begin - last).as_secs_f32());
-                }
-            } else {
-                dropped += 1;
-            }
-            if self.warm_up > 0 {
-                self.warm_up -= 1;
-            } else {
-                self.stats.dropped += dropped;
-            }
-            self.stats.last_ms = begin.elapsed().as_secs_f32() * 1000.0;
-            self.work.push(self.stats.last_ms);
-            self.late.push(tick.late.as_secs_f32() * 1000.0);
-            let mean = self.interval.mean();
-            self.stats.fps = if mean > 0.0 { 1.0 / mean } else { 0.0 };
-            self.stats.work_ms = self.work.mean();
-            self.stats.work_ms_max = self.work.max();
-            self.stats.jitter_ms = self.late.max();
-            self.stats.buffered = self.budget.used();
-            self.stats.budget = self.budget.limit();
-            let fps = self.format.rate.fps();
-            if self.warm_up == 0 && tick.index.is_multiple_of(fps.round() as u64) {
-                let dropped = self.stats.dropped.saturating_sub(self.dropped_before);
-                self.dropped_before = self.stats.dropped;
-                self.pressure.update(self.stats.work_ms * fps as f32 / 1000.0, dropped);
-            }
-            self.stats.ui_divider = self.pressure.divider();
-            let snapshot = Arc::new(self.snapshot());
-            // L'ancienne photo est lâchée hors du verrou.
-            let _old = std::mem::replace(&mut *shared.lock().unwrap(), snapshot);
-            on_frame(tick.index.is_multiple_of(self.stats.ui_divider));
         }
+    }
+
+    /// Une image. Faux quand le moteur doit s'arrêter.
+    fn step(&mut self, tick: Tick, shared: &Mutex<Arc<Snapshot>>, on_frame: &impl Fn(bool)) -> bool {
+        let begin = Instant::now();
+        loop {
+            match self.rx.try_recv() {
+                Ok(c) => self.apply(c),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    // Les images en route retiendraient leurs sorties ouvertes.
+                    self.sending.clear();
+                    self.record(Vec::new());
+                    self.stream(Vec::new());
+                    let _ = self.comp.device().poll(wgpu::PollType::wait_indefinitely());
+                    // On ne part pas avant que les fichiers soient refermés.
+                    self.closing.iter_mut().for_each(Recordist::join);
+                    self.ending.drain(..).for_each(|t| _ = t.join());
+                    rl_media::farewell();
+                    return false;
+                }
+            }
+        }
+        let mut dropped = tick.skipped;
+        // Les vidéos avancent du temps réellement écoulé, même si une image
+        // est perdue : elles ne ralentissent jamais.
+        let dt = self.format.rate.time_of(tick.skipped + 1);
+        self.advance(dt);
+        // Avant l'image : une carte graphique débordée ne coupe jamais le son.
+        self.sound.run(self.format.rate, tick.skipped + 1, &mut self.inputs, &mut self.mixes);
+        for s in &mut self.sending {
+            s.listen(Sound::of(s.config.route, &self.inputs, &self.mixes));
+        }
+        for r in &mut self.recordings {
+            let block = Sound::of(r.config.route, &self.inputs, &self.mixes);
+            r.listen(block, tick.skipped + 1);
+        }
+        for s in &mut self.streams {
+            let block = Sound::of(s.config.route, &self.inputs, &self.mixes);
+            s.listen(block, tick.skipped + 1);
+        }
+        if self.comp.ready() {
+            self.render(tick);
+            self.stats.frames += 1;
+            if let Some(last) = self.last_frame.replace(begin) {
+                self.interval.push((begin - last).as_secs_f32());
+            }
+        } else {
+            dropped += 1;
+        }
+        if self.warm_up > 0 {
+            self.warm_up -= 1;
+        } else {
+            self.stats.dropped += dropped;
+        }
+        self.stats.last_ms = begin.elapsed().as_secs_f32() * 1000.0;
+        self.work.push(self.stats.last_ms);
+        self.late.push(tick.late.as_secs_f32() * 1000.0);
+        let mean = self.interval.mean();
+        self.stats.fps = if mean > 0.0 { 1.0 / mean } else { 0.0 };
+        self.stats.work_ms = self.work.mean();
+        self.stats.work_ms_max = self.work.max();
+        self.stats.jitter_ms = self.late.max();
+        self.stats.buffered = self.budget.used();
+        self.stats.budget = self.budget.limit();
+        let fps = self.format.rate.fps();
+        if self.warm_up == 0 && tick.index.is_multiple_of(fps.round() as u64) {
+            let dropped = self.stats.dropped.saturating_sub(self.dropped_before);
+            self.dropped_before = self.stats.dropped;
+            self.pressure.update(self.stats.work_ms * fps as f32 / 1000.0, dropped);
+        }
+        self.stats.ui_divider = self.pressure.divider();
+        let snapshot = Arc::new(self.snapshot());
+        // L'ancienne photo est lâchée hors du verrou.
+        let _old = std::mem::replace(&mut *shared.hold(), snapshot);
+        on_frame(tick.index.is_multiple_of(self.stats.ui_divider));
+        true
     }
 
     fn apply(&mut self, command: Command) {

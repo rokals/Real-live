@@ -2,6 +2,7 @@
 use crate::{Bridge, Frame, RATE, SILENCE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample};
+use rl_core::Hold;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
@@ -131,7 +132,7 @@ impl Microphone {
     }
 
     pub fn state(&self) -> SpeakerState {
-        self.state.lock().unwrap().clone()
+        self.state.hold().clone()
     }
 }
 
@@ -174,7 +175,7 @@ fn keep_open(
                 Ok((_, name)) => SpeakerState::Playing(name.clone()),
                 Err(e) => SpeakerState::Failed(e.clone()),
             };
-            let mut shared = s.lock().unwrap();
+            let mut shared = s.hold();
             if *shared != now {
                 log::info!("{what} : {now:?}");
                 *shared = now;
@@ -192,7 +193,7 @@ fn keep_open(
         }
     };
     if let Err(e) = std::thread::Builder::new().name(what.into()).spawn(run) {
-        *state.lock().unwrap() = SpeakerState::Failed(e.to_string());
+        *state.hold() = SpeakerState::Failed(e.to_string());
     }
     (state, stop)
 }
@@ -211,7 +212,7 @@ impl Speaker {
     }
 
     pub fn state(&self) -> SpeakerState {
-        self.state.lock().unwrap().clone()
+        self.state.hold().clone()
     }
 
     pub fn cuts(&self) -> u64 {

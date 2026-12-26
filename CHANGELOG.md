@@ -1,5 +1,17 @@
 # Journal des versions
 
+## 0.5.7
+
+Le socle : un logiciel qui ne lâche pas.
+
+- Chaque vidéo, caméra, flux et page web est lu dans son propre processus : si un décodeur ou un pilote plante, la dernière image reste à l'antenne et la lecture reprend toute seule au même endroit
+- Un fichier qui fait tomber le décodeur à chaque fois est déclaré illisible, sans rien couper
+- Si le logiciel tombe ou se fige, il se relance seul sur le même show : antenne, aperçu, incrustations, position des vidéos, sorties, stream et enregistrement
+- Après une coupure de courant, il propose de reprendre le dernier show
+- Un rapport est écrit à chaque plantage, avec une photo de la mémoire et le journal
+- Carte graphique perdue : relance automatique au lieu d'un écran figé
+- La mémoire affichée compte tous les processus
+
 ## 0.5.6
 
 Stream.

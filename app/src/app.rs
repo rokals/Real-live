@@ -12,13 +12,17 @@ use crate::multiview;
 use crate::outputs::{Outputs, Windows};
 use crate::project::Project;
 use crate::record::Recorder;
+use crate::resume::{self, Keeper, Later, Show};
 use crate::session::{Session, View};
 use crate::settings::{Panel, Settings};
 use crate::stream::Streams;
 use crate::textures::Textures;
-use crate::{theme, update::Updater};
+use crate::{crash, guardian, memory, record, report, theme, update::Updater};
 use eframe::egui::{self, Align, Key, Layout, RichText};
+use eframe::wgpu;
+use rl_core::Hold;
 use rl_engine::{Command, Engine, Mix, Playlist, Snapshot, SourceSpec, VideoFormat};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 /// Largeurs sous lesquelles la barre du haut se serre : les vues passent dans
@@ -62,6 +66,15 @@ pub struct App {
     after_save: Option<Leave>,
     leaving: bool,
     notice: Option<String>,
+    keeper: Keeper,
+    /// Fin d'une reprise.
+    later: Option<Later>,
+    /// Show resté ouvert la dernière fois, à proposer.
+    unfinished: Option<Box<Show>>,
+    /// Bandeau discret après une chute.
+    fell: Option<String>,
+    /// Erreurs d'affilée de l'interface.
+    slips: u32,
 }
 
 impl App {
@@ -80,13 +93,31 @@ impl App {
                 log::error!("GPU : {message}");
             }
         }));
-        let settings = Settings::load(cc.storage);
+        rs.device.set_device_lost_callback(|reason, message| {
+            // À la fermeture, c'est normal.
+            if !matches!(reason, wgpu::DeviceLostReason::Destroyed) {
+                log::error!("carte graphique perdue : {message}");
+                std::process::exit(guardian::RESTART);
+            }
+        });
+        let keeper = Keeper::new();
+        let mut show = Show::load().filter(|_| keeper.alone()).map(Box::new);
+        let resuming = guardian::resuming();
+        let settings = match &show {
+            // Les réglages des dernières secondes n'étaient pas encore enregistrés.
+            Some(s) if resuming => s.settings.clone(),
+            _ => Settings::load(cc.storage),
+        };
         let ctx = cc.egui_ctx.clone();
         let windows = Windows::default();
         let to_redraw = windows.clone();
+        let pulse = guardian::Pulse::start();
+        let rehearsal = crash::Rehearsal::new();
         let engine = Engine::start(rs.device.clone(), rs.queue.clone(), settings.format, move |interface| {
+            pulse.beat();
+            rehearsal.step();
             // Les sorties passent toujours, l'interface seulement si on a le temps.
-            for id in to_redraw.lock().unwrap().iter() {
+            for id in to_redraw.hold().iter() {
                 ctx.request_repaint_of(*id);
             }
             if interface {
@@ -106,7 +137,8 @@ impl App {
                 _ => {}
             }
         }
-        if session.items.is_empty() && project.is_none() {
+        let resumed = show.take_if(|_| resuming);
+        if session.items.is_empty() && project.is_none() && resumed.is_none() {
             let bars = session.add(&engine, SourceSpec::Bars);
             session.mix(&engine, Mix::CutTo(Some(bars)));
         }
@@ -135,11 +167,58 @@ impl App {
             after_save: None,
             leaving: false,
             notice: None,
+            keeper,
+            later: None,
+            unfinished: show,
+            fell: resume::take_fall(),
+            slips: 0,
         };
-        if let Some(p) = project {
+        if let Some(s) = resumed {
+            app.resume(*s, true);
+        } else if let Some(p) = project {
             app.open(p);
         }
         Ok(app)
+    }
+
+    /// Reprend un show là où il en était. `at_once` : la chute vient d'avoir lieu,
+    /// stream et enregistrement repartent aussi.
+    fn resume(&mut self, show: Show, at_once: bool) {
+        log::info!("reprise du show");
+        self.settings = show.settings.clone();
+        self.settings.apply(&self.engine);
+        (self.path, self.saved) = (show.path.clone(), show.saved.clone());
+        if at_once {
+            self.settings.stream.restart(&show.streams);
+        }
+        let recording = show.recording && at_once;
+        self.later = Some(show.apply(&self.engine, &mut self.session));
+        if recording {
+            let (format, view) = (self.settings.format, self.session.view);
+            self.recorder.start(&self.engine, format, view, &self.settings.record);
+        }
+    }
+
+    /// Après une chute, sans rien bloquer : l'antenne tourne déjà.
+    fn banner(&mut self, ui: &mut egui::Ui) {
+        let Some(reason) = &self.fell else { return };
+        let mut close = false;
+        ui.horizontal(|ui| {
+            let text = t(
+                "Real-Live est tombé et a repris le show tout seul.",
+                "Real-Live crashed and resumed the show by itself.",
+            );
+            ui.colored_label(theme::WARN, text).on_hover_text(reason);
+            if ui.button(t("Voir le rapport", "Show the report")).clicked()
+                && let Some(f) = report::folder()
+            {
+                record::show_folder(&f);
+            }
+            close = ui.button("OK").clicked();
+        });
+        if close {
+            self.fell = None;
+        }
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
@@ -413,6 +492,27 @@ impl App {
                 self.asking = None;
             }
         }
+        if let Some(show) = self.unfinished.take() {
+            let (mut resume, mut forget) = (false, false);
+            egui::Modal::new(egui::Id::unique("unfinished")).show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.heading(t("Reprendre le dernier show ?", "Resume the last show?"));
+                ui.label(t(
+                    "Real-Live ne s'était pas fermé normalement. Entrées, antenne et sorties peuvent revenir comme elles étaient ; stream et enregistrement restent à relancer.",
+                    "Real-Live did not close normally. Inputs, program and outputs can come back as they were; streaming and recording must be started again.",
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    resume = ui.button(t("Reprendre", "Resume")).clicked();
+                    forget = ui.button(t("Repartir à neuf", "Start fresh")).clicked();
+                });
+            });
+            if resume {
+                self.resume(*show, false);
+            } else if !forget {
+                self.unfinished = Some(show);
+            }
+        }
         if let Some(text) = &self.notice {
             let mut close = false;
             let modal = egui::Modal::new(egui::Id::unique("notice")).show(ctx, |ui| {
@@ -434,7 +534,7 @@ impl App {
             return;
         }
         if all {
-            let ram = memory_stats::memory_stats().map_or(0, |m| m.physical_mem / (1 << 20));
+            let ram = memory::used() >> 20;
             ui.colored_label(theme::MUTED, format!("{ram} Mo"));
             let budget = 1000.0 / snap.format.rate.fps() as f32;
             let busy = if s.work_ms_max > budget { theme::WARN } else { theme::MUTED };
@@ -447,7 +547,7 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context, snap: &Snapshot, view: View) {
-        if self.asking.is_some() || self.notice.is_some() {
+        if self.asking.is_some() || self.notice.is_some() || self.unfinished.is_some() {
             return;
         }
         let command = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
@@ -496,6 +596,29 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if !self.engine.is_alive() {
+            log::error!("le moteur s'est arrêté");
+            std::process::exit(guardian::RESTART);
+        }
+        // Une erreur dans un panneau ne doit pas emporter l'antenne.
+        let drawn = catch_unwind(AssertUnwindSafe(|| self.draw(ui, frame)));
+        self.slips = if drawn.is_ok() { 0 } else { self.slips + 1 };
+        if self.slips > 20 {
+            std::process::exit(guardian::RESTART);
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.keeper.finish();
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.settings.save(storage);
+    }
+}
+
+impl App {
+    fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let snap = self.engine.snapshot();
         let ctx = ui.ctx().clone();
         let before = self.settings.clone();
@@ -533,6 +656,7 @@ impl eframe::App for App {
         egui::Panel::top("top").show(ui, |ui| {
             ui.add_space(4.0);
             self.top_bar(ui, &snap);
+            self.banner(ui);
             ui.add_space(4.0);
         });
         if self.inspector.is_open() {
@@ -631,9 +755,18 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.textures.collect();
-    }
-
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.settings.save(storage);
+        if self.later.as_ref().is_some_and(|l| l.step(&self.engine)) {
+            self.later = None;
+        }
+        // Rien à noter tant que la réponse ou la reprise n'est pas finie.
+        if self.unfinished.is_none() && self.later.is_none() && !self.leaving {
+            let (settings, session, path) = (&self.settings, &self.session, self.path.as_deref());
+            let (saved, recording) = (&self.saved, self.recorder.is_running(&snap));
+            self.keeper.update(|| {
+                let mut show = Show::capture(settings, session, &snap, path, saved);
+                (show.recording, show.streams) = (recording, settings.stream.running());
+                show
+            });
+        }
     }
 }

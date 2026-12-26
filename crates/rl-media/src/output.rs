@@ -1,4 +1,5 @@
 //! Sorties vers le monde extérieur : NDI, cartes SDI et HDMI, caméra virtuelle.
+use crate::isolated::{Answer, Question, ask};
 use crate::{aja, camera, decklink, ndi};
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::software::scaling;
@@ -88,6 +89,14 @@ pub fn open(to: &Destination) -> Result<Box<dyn Output>, String> {
 /// Cartes de sortie présentes, et la caméra virtuelle si elle est installée.
 /// Peut prendre un instant : à appeler hors de l'interface.
 pub fn destinations() -> Vec<Destination> {
+    match ask(Question::Destinations, |_| true) {
+        Ok(Answer::Destinations(list)) => list,
+        Err(true) => destinations_here(),
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn destinations_here() -> Vec<Destination> {
     let mut list = decklink::outputs();
     list.extend(aja::outputs());
     list.extend(camera::available().then_some(Destination::VirtualCamera));

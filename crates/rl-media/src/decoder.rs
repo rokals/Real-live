@@ -2,9 +2,10 @@ use crate::convert::Converter;
 use crate::deinterlace::{Deinterlacer, is_interlaced};
 use crate::frame::VideoFrame;
 use crate::hardware;
-use crate::player::{MediaInfo, MediaKind, Phase, Queued, Range, Shared, SoundInfo};
+use crate::player::{MediaInfo, MediaKind, Phase, Queued, Range, Shared, SoundInfo, State};
 use ffmpeg_next::{Error, Packet, Rational, codec, ffi, format, frame, media};
-use rl_core::Permit;
+use rl_core::Hold;
+use rl_core::{MemoryBudget, Permit};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
@@ -33,7 +34,7 @@ pub(crate) fn run(path: &Path, hardware: bool, shared: &Arc<Shared>) {
                 Err(e) if d.info.hardware => {
                     log::warn!("{} : {e}, reprise en décodage logiciel", path.display());
                     drop(d);
-                    shared.state.lock().unwrap().queue.clear();
+                    shared.state.hold().queue.clear();
                     run(path, false, shared);
                 }
                 Err(e) => fail(path, shared, e),
@@ -50,7 +51,10 @@ fn weigh(path: &Path, info: MediaInfo) -> MediaInfo {
 
 fn ready(path: &Path, shared: &Shared, info: MediaInfo) {
     log::info!("{} : {info:?}", path.display());
-    let mut s = shared.state.lock().unwrap();
+    if let Some(o) = &shared.outlet {
+        o.opened(info.clone());
+    }
+    let mut s = shared.state.hold();
     s.info = Some(info);
     s.phase = Phase::Ready;
     s.resync = true;
@@ -58,7 +62,10 @@ fn ready(path: &Path, shared: &Shared, info: MediaInfo) {
 
 fn fail(path: &Path, shared: &Shared, e: Error) {
     log::error!("{} : {e}", path.display());
-    shared.state.lock().unwrap().phase = Phase::Failed(e.to_string());
+    if let Some(o) = &shared.outlet {
+        o.failed(e.to_string());
+    }
+    shared.state.hold().phase = Phase::Failed(e.to_string());
 }
 
 enum Opened {
@@ -92,7 +99,7 @@ struct Decoded {
 }
 
 /// Raison d'interrompre la production d'images.
-enum Interrupt {
+pub(crate) enum Interrupt {
     Stop,
     Seek,
 }
@@ -205,7 +212,7 @@ impl Decoder {
         let mut range = Range::default();
         loop {
             {
-                let mut s = shared.state.lock().unwrap();
+                let mut s = shared.state.hold();
                 if s.stop {
                     return Ok(());
                 }
@@ -216,7 +223,7 @@ impl Decoder {
                     drop(s);
                     self.seek(target)?;
                     (offset, skipped, emitted, back) = (0.0, None, 0, 0.0);
-                    s = shared.state.lock().unwrap();
+                    s = shared.state.hold();
                     if s.generation != generation {
                         continue;
                     }
@@ -288,7 +295,10 @@ impl Decoder {
     }
 
     fn publish(&self, shared: &Shared) {
-        let mut s = shared.state.lock().unwrap();
+        if let Some(o) = &shared.outlet {
+            o.corrected(self.info.clone());
+        }
+        let mut s = shared.state.hold();
         s.info = Some(self.info.clone());
         s.info_changed = true;
     }
@@ -419,7 +429,7 @@ impl Decoder {
             MAX_IMAGE_SIDE
         } else {
             let side = self.info.width.max(self.info.height);
-            match shared.state.lock().unwrap().reduce {
+            match shared.state.hold().reduce {
                 0 | 1 => MAX_VIDEO_SIDE,
                 by => (side / by).clamp(320, MAX_VIDEO_SIDE),
             }
@@ -431,11 +441,17 @@ impl Decoder {
                 return Ok(Ok(()));
             }
         };
+        if let Some(o) = &shared.outlet {
+            let times = [decoded.time, decoded.time + offset, decoded.end + offset];
+            let wanted = o.picture(&frame, generation, times);
+            // Le refus vient toujours d'une recherche, dont l'ordre est déjà arrivé.
+            return Ok(if wanted { Ok(()) } else { Err(Interrupt::Seek) });
+        }
         let permit = match wait_for_room(shared, &frame, generation) {
             Ok(p) => p,
             Err(i) => return Ok(Err(i)),
         };
-        let mut s = shared.state.lock().unwrap();
+        let mut s = shared.state.hold();
         if s.generation != generation {
             return Ok(Err(Interrupt::Seek));
         }
@@ -451,7 +467,7 @@ impl Decoder {
 
     /// Attend en fin de fichier. `None` : repartir du début (boucle).
     fn wait_at_end(&self, shared: &Shared, generation: u64, still: bool) -> Option<Interrupt> {
-        let mut s = shared.state.lock().unwrap();
+        let mut s = shared.state.hold();
         loop {
             if s.stop {
                 return Some(Interrupt::Stop);
@@ -462,7 +478,12 @@ impl Decoder {
             if s.looping && !still {
                 return None;
             }
-            s.eof = true;
+            if !s.eof {
+                s.eof = true;
+                if let Some(o) = &shared.outlet {
+                    o.end(generation);
+                }
+            }
             s = shared.wake.wait(s).unwrap();
         }
     }
@@ -470,28 +491,50 @@ impl Decoder {
 
 fn wait_for_room(shared: &Shared, frame: &VideoFrame, generation: u64) -> Result<Permit, Interrupt> {
     let bytes = frame.bytes();
-    let mut s = shared.state.lock().unwrap();
+    let mut s = shared.state.hold();
     loop {
-        if s.stop {
-            return Err(Interrupt::Stop);
+        if let Some(answer) = room_in(&s, &shared.budget, bytes, generation) {
+            return answer;
         }
-        if s.generation != generation {
-            return Err(Interrupt::Seek);
-        }
-        let ahead = if s.playing { AHEAD_PLAYING } else { AHEAD_PAUSED };
-        if s.queue.len() < GUARANTEED {
-            return Ok(shared.budget.reserve_forced(bytes));
-        }
-        if s.queue.len() < ahead {
-            if let Some(p) = shared.budget.try_reserve(bytes) {
-                return Ok(p);
-            }
+        s = if ahead(&s) {
             // Le budget peut être libéré par une autre source, sans nous réveiller.
-            s = shared.wake.wait_timeout(s, Duration::from_millis(5)).unwrap().0;
+            shared.wake.wait_timeout(s, Duration::from_millis(5)).unwrap().0
         } else {
-            s = shared.wake.wait(s).unwrap();
-        }
+            shared.wake.wait(s).unwrap()
+        };
     }
+}
+
+/// Place pour une image de plus ? Rien tant qu'il faut attendre.
+pub(crate) fn room(shared: &Shared, bytes: usize, generation: u64) -> Option<Result<Permit, Interrupt>> {
+    room_in(&shared.state.hold(), &shared.budget, bytes, generation)
+}
+
+fn room_in(
+    s: &State,
+    budget: &MemoryBudget,
+    bytes: usize,
+    generation: u64,
+) -> Option<Result<Permit, Interrupt>> {
+    if s.stop {
+        return Some(Err(Interrupt::Stop));
+    }
+    if s.generation != generation {
+        return Some(Err(Interrupt::Seek));
+    }
+    if s.queue.len() < GUARANTEED {
+        return Some(Ok(budget.reserve_forced(bytes)));
+    }
+    if ahead(s) { budget.try_reserve(bytes).map(Ok) } else { None }
+}
+
+fn ahead(s: &State) -> bool {
+    s.queue.len() < if s.playing { AHEAD_PLAYING } else { AHEAD_PAUSED }
+}
+
+/// C'est la mémoire qui manque : une autre source peut en rendre sans prévenir.
+pub(crate) fn starved(shared: &Shared) -> bool {
+    ahead(&shared.state.hold())
 }
 
 fn again(e: &Error) -> bool {

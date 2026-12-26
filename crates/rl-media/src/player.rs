@@ -1,14 +1,18 @@
+use crate::bell::Bell;
 use crate::decoder;
 use crate::frame::VideoFrame;
-use crate::sound::Track;
+use crate::isolated::{self, Outlet};
+use crate::sound::{self, Track};
 use rl_audio::Frame;
+use rl_core::Hold;
 use rl_core::{MemoryBudget, Permit};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Nature réelle du fichier, d'après son contenu et non son extension.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaKind {
     /// Image fixe : ni lecture, ni durée.
     Image,
@@ -18,7 +22,7 @@ pub enum MediaKind {
 }
 
 /// Piste son d'un fichier.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SoundInfo {
     pub codec: String,
     pub rate: u32,
@@ -28,7 +32,7 @@ pub struct SoundInfo {
 }
 
 /// Morceau du fichier à jouer, en secondes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Range {
     pub start: f64,
     /// Infini : jusqu'au bout.
@@ -53,7 +57,7 @@ impl Range {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MediaInfo {
     pub kind: MediaKind,
     pub width: u32,
@@ -128,12 +132,56 @@ pub(crate) struct State {
     pub resync: bool,
     /// `info` a été corrigée après l'ouverture.
     pub info_changed: bool,
+    /// Instant montré : où reprendre si le décodeur tombe.
+    pub at: f64,
+}
+
+impl State {
+    fn new() -> Self {
+        Self {
+            queue: VecDeque::new(),
+            phase: Phase::Opening,
+            info: None,
+            generation: 0,
+            seek_to: 0.0,
+            range: Range::default(),
+            reduce: 1,
+            playing: false,
+            looping: false,
+            eof: false,
+            stop: false,
+            resync: false,
+            info_changed: false,
+            at: 0.0,
+        }
+    }
 }
 
 pub(crate) struct Shared {
     pub state: Mutex<State>,
     pub wake: Condvar,
     pub budget: MemoryBudget,
+    /// Pour le fil qui fait le lien avec un processus de lecture.
+    pub bell: Arc<Bell>,
+    /// Présent dans ce processus-là : les images partent par ici.
+    pub outlet: Option<Arc<Outlet>>,
+}
+
+impl Shared {
+    fn new(budget: MemoryBudget) -> Self {
+        let (state, wake) = (Mutex::new(State::new()), Condvar::new());
+        Self { state, wake, budget, bell: Arc::default(), outlet: None }
+    }
+
+    /// Côté processus de lecture : la mémoire se compte chez celui qui affiche.
+    pub fn remote(outlet: Arc<Outlet>) -> Self {
+        Self { outlet: Some(outlet), ..Self::new(MemoryBudget::new(0)) }
+    }
+
+    pub fn notify(&self) {
+        self.wake.notify_all();
+        self.bell.ring();
+    }
 }
 
 /// Lecteur piloté image par image par l'horloge du moteur. Aucun appel ne
@@ -158,33 +206,19 @@ pub struct Player {
 
 impl Player {
     pub fn open(path: PathBuf, budget: MemoryBudget, hardware: bool) -> Self {
-        let shared = Arc::new(Shared {
-            state: Mutex::new(State {
-                queue: VecDeque::new(),
-                phase: Phase::Opening,
-                info: None,
-                generation: 0,
-                seek_to: 0.0,
-                range: Range::default(),
-                reduce: 1,
-                playing: false,
-                looping: false,
-                eof: false,
-                stop: false,
-                resync: false,
-                info_changed: false,
-            }),
-            wake: Condvar::new(),
-            budget,
-        });
-        let sound = Track::open(path.clone());
-        let worker = shared.clone();
-        let spawned = std::thread::Builder::new()
-            .name("décodage".into())
-            .spawn(move || decoder::run(&path, hardware, &worker));
-        if let Err(e) = spawned {
-            shared.state.lock().unwrap().phase = Phase::Failed(e.to_string());
+        let shared = Arc::new(Shared::new(budget));
+        let voice = Arc::new(sound::Shared::new(shared.bell.clone()));
+        let (worker, v) = (shared.clone(), voice.clone());
+        let run = move || {
+            if isolated::file(&path, hardware, &worker, &v).is_err() {
+                sound::spawn(path.clone(), v);
+                decoder::run(&path, hardware, &worker);
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("décodage".into()).spawn(run) {
+            shared.state.hold().phase = Phase::Failed(e.to_string());
         }
+        let sound = Track::new(voice);
         Self {
             shared,
             info: None,
@@ -208,15 +242,15 @@ impl Player {
             self.rewind();
         }
         self.playing = playing;
-        self.shared.state.lock().unwrap().playing = playing;
-        self.shared.wake.notify_all();
+        self.shared.state.hold().playing = playing;
+        self.shared.notify();
     }
 
     pub fn set_looping(&mut self, looping: bool) {
         self.looping = looping;
         self.sound.set_looping(looping);
-        self.shared.state.lock().unwrap().looping = looping;
-        self.shared.wake.notify_all();
+        self.shared.state.hold().looping = looping;
+        self.shared.notify();
     }
 
     /// Retour au point de départ.
@@ -232,13 +266,13 @@ impl Player {
         let at_start = self.position <= self.range.start + 1e-3;
         self.range = range;
         self.sound.set_range(range);
-        self.shared.state.lock().unwrap().range = range;
+        self.shared.state.hold().range = range;
         self.seek(if at_start { range.start } else { self.position });
     }
 
     /// Définition réduite pour économiser la mémoire et la carte graphique.
     pub fn set_reduce(&mut self, by: u32) {
-        let mut s = self.shared.state.lock().unwrap();
+        let mut s = self.shared.state.hold();
         if std::mem::replace(&mut s.reduce, by) != by {
             drop(s);
             if self.info.as_ref().is_some_and(|i| i.kind == MediaKind::Video) {
@@ -274,19 +308,19 @@ impl Player {
 
     fn seek_now(&mut self, to: f64) {
         self.waiting_first = true;
-        let mut s = self.shared.state.lock().unwrap();
+        let mut s = self.shared.state.hold();
         s.generation += 1;
-        s.seek_to = to;
+        (s.seek_to, s.at) = (to, to);
         s.eof = false;
         let old = std::mem::take(&mut s.queue);
         drop(s);
-        self.shared.wake.notify_all();
+        self.shared.notify();
         drop(old);
     }
 
     /// Avance de `dt` secondes et rend l'image à montrer si elle change.
     pub fn advance(&mut self, dt: f64) -> Option<VideoFrame> {
-        let mut s = self.shared.state.lock().unwrap();
+        let mut s = self.shared.state.hold();
         if self.info.is_none() || s.resync || std::mem::take(&mut s.info_changed) {
             self.info = s.info.clone().map(Arc::new);
             if !self.is_video() {
@@ -330,9 +364,12 @@ impl Player {
                 }
             }
         }
+        if let Some(q) = &shown {
+            s.at = q.time;
+        }
         drop(s);
         let q = shown?;
-        self.shared.wake.notify_all();
+        self.shared.notify();
         self.position = q.time;
         (self.shown_start, self.shown_end) = (q.start, q.end);
         if let Some(to) = self.next_seek.take() {
@@ -358,6 +395,7 @@ impl Player {
             }
         }
         self.position = self.clock;
+        self.shared.state.hold().at = self.position;
     }
 
     /// Son qui accompagne l'image montrée. Rend faux si tout est silencieux.
@@ -394,7 +432,7 @@ impl Player {
 
     pub fn status(&self) -> Status {
         Status {
-            phase: self.shared.state.lock().unwrap().phase.clone(),
+            phase: self.shared.state.hold().phase.clone(),
             playing: self.playing && (self.is_video() || self.is_sound()),
             looping: self.looping,
             ended: self.ended,
@@ -409,7 +447,7 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         // Le fil s'arrête de lui-même : l'attendre ici pourrait coûter une image.
-        self.shared.state.lock().unwrap().stop = true;
-        self.shared.wake.notify_all();
+        self.shared.state.hold().stop = true;
+        self.shared.notify();
     }
 }

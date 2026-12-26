@@ -8,6 +8,7 @@ use eframe::egui::{
     self, Color32, CursorIcon, Key, Pos2, Rect, RichText, ViewportBuilder, ViewportId, pos2, vec2,
 };
 use eframe::{egui_wgpu::RenderState, wgpu};
+use rl_core::Hold;
 use rl_engine::{Command, Destination, Engine, MIXES, Route, Sending, Snapshot, Viewer};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -161,7 +162,7 @@ impl Outputs {
                     leave: AtomicBool::new(false),
                 })
             });
-            *window.route.lock().unwrap() = o.route;
+            *window.route.hold() = o.route;
             let title = format!("Real-Live · {} {}", t("Sortie", "Output"), o.id);
             let mut builder = ViewportBuilder::default()
                 .with_title(title)
@@ -182,7 +183,7 @@ impl Outputs {
             ctx.show_viewport_deferred(id, builder, move |ui, _| window.show(ui, full));
         }
         self.live.retain(|id, _| session.outputs.iter().any(|o| o.id == *id));
-        let mut windows = self.windows.lock().unwrap();
+        let mut windows = self.windows.hold();
         if *windows != ids {
             *windows = ids;
         }
@@ -431,7 +432,7 @@ struct Window {
 impl Window {
     fn show(&self, ui: &mut egui::Ui, full: bool) {
         let snap = self.viewer.snapshot();
-        let route = *self.route.lock().unwrap();
+        let route = *self.route.hold();
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ui, |ui| {
             if let Some(target) = snap.route(route) {
                 let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
@@ -453,7 +454,7 @@ impl Window {
     }
 
     fn texture(&self, view: &wgpu::TextureView) -> egui::TextureId {
-        let mut known = self.texture.lock().unwrap();
+        let mut known = self.texture.hold();
         if let Some((v, id)) = known.as_ref()
             && v == view
         {
@@ -472,7 +473,7 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        if let Some((_, id)) = self.texture.lock().unwrap().take() {
+        if let Some((_, id)) = self.texture.hold().take() {
             self.render_state.renderer.write().free_texture(&id);
         }
     }

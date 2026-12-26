@@ -1,7 +1,7 @@
 use crate::compositor::Compositor;
 
 /// Disposition des pixels acceptée telle quelle par le GPU.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PixelLayout {
     /// Trois plans Y, U, V ; chroma divisée par `2^sx`, `2^sy`.
     Planar { sx: u32, sy: u32 },
@@ -25,7 +25,7 @@ impl PixelLayout {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Matrix {
     Bt601,
     Bt709,

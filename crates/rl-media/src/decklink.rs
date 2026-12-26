@@ -10,6 +10,7 @@ use crate::output::{self, Destination, Output, Packer, Shot as Picture, copy_row
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::frame;
 use rl_audio::{Bridge, SILENCE};
+use rl_core::Hold;
 use std::ffi::{c_long, c_ulong, c_void};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
@@ -567,7 +568,7 @@ unsafe extern "system" fn changed(this: Raw, _events: u32, mode: Raw, detected: 
         (me.enable)(me.input, format.code, layout, ENABLE_DETECTION);
         (t.flush)(me.input);
         (t.start)(me.input);
-        *me.current.lock().unwrap() = format;
+        *me.current.hold() = format;
     }
     0
 }
@@ -592,14 +593,11 @@ unsafe extern "system" fn arrived(this: Raw, video: Raw, audio: Raw) -> Hr {
         if (t.bytes)(video, &mut bytes) < 0 || bytes.is_null() || stride * height == 0 {
             return 0;
         }
-        let mut pixels = me.spare.lock().unwrap().pop().unwrap_or_default();
+        let mut pixels = me.spare.hold().pop().unwrap_or_default();
         pixels.clear();
         pixels.extend_from_slice(std::slice::from_raw_parts(bytes as *const u8, stride * height));
-        let format = Format {
-            width: (t.width)(video).max(0) as u32,
-            height: height as u32,
-            ..*me.current.lock().unwrap()
-        };
+        let format =
+            Format { width: (t.width)(video).max(0) as u32, height: height as u32, ..*me.current.hold() };
         let shot = Shot { pixels, format, layout: (t.pixel_format)(video), stride };
         // Jamais d'attente ici : bloquer le pilote ferait perdre bien plus.
         if me.frames.try_send(shot).is_err() {
@@ -712,7 +710,7 @@ fn pump(
                     Some(f) => intake.push(f),
                     None => log::warn!("{} : format d'image inattendu {}", spec.name, code_name(shot.layout)),
                 }
-                let mut spare = spare.lock().unwrap();
+                let mut spare = spare.hold();
                 if spare.len() < 4 {
                     spare.push(shot.pixels);
                 }

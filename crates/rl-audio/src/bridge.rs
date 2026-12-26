@@ -1,4 +1,5 @@
 use crate::{Frame, RATE, SILENCE};
+use rl_core::Hold;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -80,7 +81,7 @@ impl Bridge {
 
     /// Cadences annoncées de chaque côté ; vide la file.
     pub fn set_rates(&self, input: u32, output: u32) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.0.hold();
         (s.rate_in, s.rate_out) = (input.max(1) as f64, output.max(1) as f64);
         s.kernel = kernel(0.95 * (s.rate_out / s.rate_in).min(1.0));
         s.queue.clear();
@@ -88,7 +89,7 @@ impl Bridge {
     }
 
     pub fn push(&self, frames: &[Frame]) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.0.hold();
         s.pushed = s.pushed.max(frames.len() as f64 / s.rate_in).min(0.5);
         s.queue.extend(frames);
         // Personne ne lit : on n'empile pas des minutes de son.
@@ -101,23 +102,23 @@ impl Bridge {
 
     /// Remplit `out`, de silence s'il n'y a pas encore assez d'avance.
     pub fn pull(&self, out: &mut [Frame]) {
-        self.0.lock().unwrap().pull(out);
+        self.0.hold().pull(out);
     }
 
     /// Coupures depuis l'ouverture, faute de son arrivé à temps.
     pub fn cuts(&self) -> u64 {
-        self.0.lock().unwrap().cuts
+        self.0.hold().cuts
     }
 
     /// Avance actuelle, en secondes.
     pub fn delay(&self) -> f64 {
-        let s = self.0.lock().unwrap();
+        let s = self.0.hold();
         s.level() / s.rate_in
     }
 
     /// Vrai si du son passe en ce moment.
     pub fn flowing(&self) -> bool {
-        self.0.lock().unwrap().flowing
+        self.0.hold().flowing
     }
 }
 

@@ -39,7 +39,7 @@ fn number(f: &VideoFrame) -> i32 {
 
 /// Avance comme le moteur, en laissant au décodeur le temps de suivre.
 fn step(p: &mut Player) -> Option<i32> {
-    std::thread::sleep(Duration::from_millis(3));
+    std::thread::sleep(Duration::from_millis(5));
     p.advance(DT).as_ref().map(number)
 }
 

@@ -1,6 +1,7 @@
 //! Images et sons d'un programme, sans trou entre les deux, vers un encodeur.
 use rl_audio::Frame;
 use rl_core::FrameRate;
+use rl_core::Hold;
 use rl_gpu::{Compositor, Picture, Readback, Target};
 use std::sync::{Arc, Mutex};
 
@@ -46,12 +47,12 @@ impl Feed {
         let sound = Arc::new(Mutex::new(std::mem::take(&mut self.carry)));
         let taken = sound.clone();
         let sent = self.readback.copy_nv12(comp, target, move |picture| {
-            let sound = std::mem::take(&mut *taken.lock().unwrap());
+            let sound = std::mem::take(&mut *taken.hold());
             send(Shot { picture, index, rate, sound });
         });
         if !sent {
             // Rien n'est parti : ce son ira avec l'image suivante.
-            self.carry = std::mem::take(&mut *sound.lock().unwrap());
+            self.carry = std::mem::take(&mut *sound.hold());
         }
     }
 }

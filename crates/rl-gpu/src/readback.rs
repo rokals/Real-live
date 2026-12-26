@@ -1,4 +1,5 @@
 use crate::compositor::{Compositor, Target};
+use rl_core::Hold;
 use std::sync::{Arc, Mutex};
 
 /// Images en route entre la carte graphique et leur destinataire. Au-delà, il
@@ -53,7 +54,7 @@ impl Drop for Picture {
     fn drop(&mut self) {
         let Some(buffer) = self.buffer.take() else { return };
         buffer.unmap();
-        let mut pool = self.pool.lock().unwrap();
+        let mut pool = self.pool.hold();
         if buffer.size() == pool.size {
             pool.free.push(buffer);
         }
@@ -67,7 +68,7 @@ impl Readback {
     }
 
     fn buffer(&self, comp: &Compositor, size: u64) -> Option<wgpu::Buffer> {
-        let mut pool = self.pool.lock().unwrap();
+        let mut pool = self.pool.hold();
         if pool.size != size {
             *pool = Pool { size, ..Default::default() };
         }

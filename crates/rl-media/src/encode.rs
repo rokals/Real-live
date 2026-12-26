@@ -1,5 +1,6 @@
 //! Encodeurs vidéo : la carte graphique d'abord, quelle que soit sa marque, et
 //! le processeur en dernier recours.
+use crate::isolated::{Answer, Question, ask};
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::{Dictionary, Error, Packet, Rational, codec, color, encoder, ffi, frame};
 use serde::{Deserialize, Serialize};
@@ -62,7 +63,7 @@ impl Maker {
 }
 
 /// Un encodeur qui marche sur cette machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Encoder {
     pub codec: Codec,
     pub maker: Maker,
@@ -103,41 +104,54 @@ pub struct Wanted {
     pub live: bool,
 }
 
-/// Encodeurs qui marchent vraiment ici. Le premier appel les essaie un par un :
-/// à faire hors de l'interface.
-pub fn encoders() -> &'static [Encoder] {
-    static FOUND: OnceLock<Vec<Encoder>> = OnceLock::new();
+/// Encodeurs qui marchent vraiment ici, et si une carte NVIDIA a un pilote trop
+/// vieux pour notre FFmpeg.
+static FOUND: OnceLock<(Vec<Encoder>, bool)> = OnceLock::new();
+static OUTDATED: AtomicBool = AtomicBool::new(false);
+
+fn found() -> &'static (Vec<Encoder>, bool) {
     FOUND.get_or_init(|| {
-        let mut list = Vec::new();
-        for codec in Codec::ALL {
-            for maker in Maker::ALL {
-                let wanted = Wanted {
-                    codec,
-                    maker: Some(maker),
-                    width: 1280,
-                    height: 720,
-                    rate: (50, 1),
-                    bits_per_second: 8_000_000,
-                    live: false,
-                };
-                match VideoEncoder::open(&wanted).and_then(|mut e| e.trial()) {
-                    Ok(()) => list.push(Encoder { codec, maker }),
-                    Err(e) => log::debug!("{maker:?} {codec:?} : {e}"),
-                }
-            }
-        }
-        log::info!("encodeurs : {list:?}");
-        list
+        // Un pilote qui plante à l'essai n'est pas retenu, voilà tout.
+        let found = match ask(Question::Encoders, |_| true) {
+            Ok(Answer::Encoders { found, outdated }) => (found, outdated),
+            Err(true) => encoders_here(),
+            _ => (vec![Encoder { codec: Codec::H264, maker: Maker::Software }], false),
+        };
+        log::info!("encodeurs : {:?}", found.0);
+        found
     })
 }
 
-/// Une carte NVIDIA est là, mais son pilote est trop vieux pour notre FFmpeg.
-pub fn nvidia_outdated() -> bool {
-    encoders();
-    OUTDATED.load(Relaxed)
+/// Le premier appel les essaie un par un : à faire hors de l'interface.
+pub fn encoders() -> &'static [Encoder] {
+    &found().0
 }
 
-static OUTDATED: AtomicBool = AtomicBool::new(false);
+pub fn nvidia_outdated() -> bool {
+    found().1
+}
+
+pub(crate) fn encoders_here() -> (Vec<Encoder>, bool) {
+    let mut list = Vec::new();
+    for codec in Codec::ALL {
+        for maker in Maker::ALL {
+            let wanted = Wanted {
+                codec,
+                maker: Some(maker),
+                width: 1280,
+                height: 720,
+                rate: (50, 1),
+                bits_per_second: 8_000_000,
+                live: false,
+            };
+            match VideoEncoder::open(&wanted).and_then(|mut e| e.trial()) {
+                Ok(()) => list.push(Encoder { codec, maker }),
+                Err(e) => log::debug!("{maker:?} {codec:?} : {e}"),
+            }
+        }
+    }
+    (list, OUTDATED.load(Relaxed))
+}
 
 pub(crate) struct VideoEncoder {
     encoder: encoder::video::Encoder,

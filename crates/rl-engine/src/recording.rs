@@ -4,6 +4,7 @@ use crate::feed::{Feed, Shot};
 use crate::model::Route;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use rl_audio::Frame;
+use rl_core::Hold;
 use rl_core::{FrameRate, VideoFormat};
 use rl_gpu::{Compositor, Target, nv12_size};
 use rl_media::{DISK_FULL, RecordSettings, Recorder};
@@ -84,13 +85,13 @@ impl Recordist {
         let thread = std::thread::Builder::new()
             .name("enregistrement".into())
             .spawn(move || writer.run(rx, format))
-            .map_err(|e| status.lock().unwrap().state = RecordingState::Failed(e.to_string()))
+            .map_err(|e| status.hold().state = RecordingState::Failed(e.to_string()))
             .ok();
         Self { config, feed: Feed::default(), tx: Some(tx), status, thread }
     }
 
     fn running(&self) -> bool {
-        self.tx.is_some() && self.status.lock().unwrap().state == RecordingState::Running
+        self.tx.is_some() && self.status.hold().state == RecordingState::Running
     }
 
     /// Le temps passe : `elapsed` images, et leur son.
@@ -108,7 +109,7 @@ impl Recordist {
     /// Plus rien n'entre ; le fil écrit ce qui reste et referme le fichier.
     pub fn stop(&mut self) {
         self.tx = None;
-        let mut s = self.status.lock().unwrap();
+        let mut s = self.status.hold();
         if !matches!(s.state, RecordingState::Failed(_)) {
             s.state = RecordingState::Finishing;
         }
@@ -125,7 +126,7 @@ impl Recordist {
     }
 
     pub fn status(&self) -> RecordingStatus {
-        self.status.lock().unwrap().clone()
+        self.status.hold().clone()
     }
 }
 
@@ -159,7 +160,7 @@ impl Writer {
         // L'encodeur s'ouvre avant la première image : le début n'est pas haché.
         let mut done = self.open(format, 0);
         if done.is_ok() {
-            let mut s = self.status.lock().unwrap();
+            let mut s = self.status.hold();
             if s.state == RecordingState::Starting {
                 s.state = RecordingState::Running;
             }
@@ -171,19 +172,19 @@ impl Writer {
         let closed = self.close();
         if let Err(e) = done.and(closed) {
             log::error!("enregistrement {} : {e}", self.path.display());
-            self.status.lock().unwrap().state = RecordingState::Failed(e);
+            self.status.hold().state = RecordingState::Failed(e);
         }
     }
 
     fn open(&mut self, format: ((u32, u32), FrameRate), first: u64) -> Result<(), String> {
-        let files = self.status.lock().unwrap().files + 1;
+        let files = self.status.hold().files + 1;
         let (size, rate) = format;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
         }
         let path = part(&self.path, files);
         let recorder = Recorder::create(&path, &self.settings, size, (rate.num, rate.den))?;
-        let mut s = self.status.lock().unwrap();
+        let mut s = self.status.hold();
         s.files = files;
         s.encoder = recorder.encoder();
         drop(s);
@@ -220,7 +221,7 @@ impl Writer {
             return Ok(());
         }
         let r = &f.recorder;
-        let mut s = self.status.lock().unwrap();
+        let mut s = self.status.hold();
         s.seconds = self.before.seconds + r.seconds();
         s.bytes = self.before.bytes + r.bytes();
         s.lost = self.before.lost + r.lost();

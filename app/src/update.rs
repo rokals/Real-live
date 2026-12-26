@@ -2,6 +2,7 @@
 use crate::i18n::t;
 use crate::theme;
 use eframe::egui;
+use rl_core::Hold;
 use rl_update::Release;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -34,7 +35,7 @@ impl Updater {
         std::thread::spawn(move || match rl_update::check(env!("CARGO_PKG_VERSION")) {
             Ok(Some(r)) => {
                 log::info!("version {} disponible", r.version);
-                *shared.lock().unwrap() = State::Available(r);
+                *shared.hold() = State::Available(r);
                 ctx.request_repaint();
             }
             Ok(None) => log::info!("à jour"),
@@ -44,16 +45,16 @@ impl Updater {
     }
 
     fn start(&self, release: Release, ctx: &egui::Context) {
-        *self.state.lock().unwrap() = State::Downloading(0.0);
+        *self.state.hold() = State::Downloading(0.0);
         let (state, ctx) = (self.state.clone(), ctx.clone());
         std::thread::spawn(move || {
             let progress = |p| {
-                *state.lock().unwrap() = State::Downloading(p);
+                *state.hold() = State::Downloading(p);
                 ctx.request_repaint();
             };
             let result = rl_update::download(&release, progress)
                 .and_then(|data| rl_update::install(&data, &rl_update::install_dir()?));
-            *state.lock().unwrap() = match result {
+            *state.hold() = match result {
                 Ok(()) => {
                     log::info!("version {} installée", release.version);
                     State::Installed(release.version)
@@ -83,7 +84,7 @@ impl Updater {
 
     /// Bouton de la barre du haut ; discret tant qu'il n'y a rien de nouveau.
     pub fn button(&mut self, ui: &mut egui::Ui) {
-        let state = self.state.lock().unwrap().clone();
+        let state = self.state.hold().clone();
         let version = concat!("v", env!("CARGO_PKG_VERSION"));
         match state {
             State::Idle => {
@@ -105,7 +106,7 @@ impl Updater {
         if !self.open {
             return;
         }
-        let state = self.state.lock().unwrap().clone();
+        let state = self.state.hold().clone();
         let mut open = true;
         egui::Window::new(t("Mise à jour", "Update"))
             .open(&mut open)

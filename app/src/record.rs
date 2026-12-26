@@ -161,7 +161,7 @@ fn length(d: Duration) -> String {
     }
 }
 
-fn show_folder(folder: &Path) {
+pub fn show_folder(folder: &Path) {
     let program = match std::env::consts::OS {
         "windows" => "explorer",
         "macos" => "open",
@@ -234,6 +234,13 @@ impl Recorder {
         self.free?.1.map(|free| Duration::from_secs_f64(free as f64 / bytes))
     }
 
+    /// Lance un nouveau fichier par programme choisi.
+    pub fn start(&mut self, engine: &Engine, format: VideoFormat, view: View, p: &Preferences) {
+        let now = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %Hh%Mm%S").to_string();
+        self.free = None;
+        self.send(engine, p.recordings(format, view, &now));
+    }
+
     fn send(&mut self, engine: &Engine, list: Vec<Recording>) {
         engine.send(Command::Record(list.clone()));
         self.last = std::mem::replace(&mut self.active, list);
@@ -269,13 +276,12 @@ impl Recorder {
                 let button = egui::Button::new(RichText::new(text).strong()).fill(fill);
                 let pressed = ui.add_enabled_ui(running || ready, |ui| ui.add_sized([420.0, 34.0], button));
                 if pressed.inner.clicked() {
-                    let now = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %Hh%Mm%S").to_string();
-                    let list = match running {
-                        true => Vec::new(),
-                        false => preferences.recordings(snap.format, session.view, &now),
-                    };
-                    self.free = None;
-                    self.send(engine, list);
+                    if running {
+                        self.free = None;
+                        self.send(engine, Vec::new());
+                    } else {
+                        self.start(engine, snap.format, session.view, preferences);
+                    }
                 }
                 self.status(ui, snap);
                 ui.separator();

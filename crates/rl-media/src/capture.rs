@@ -2,11 +2,13 @@
 //! Couvre les clés et boîtiers USB, les webcams et toute carte dont le pilote
 //! s'annonce comme une source vidéo ordinaire.
 #![allow(clippy::unnecessary_cast)] // Le type des constantes de FFmpeg change selon le système.
+use crate::isolated::{Answer, Question, ask};
 use crate::live::{Intake, Sink};
 use crate::sound::Resampler;
 use crate::{aja, decklink, ndi, screen, web};
 use ffmpeg_next::{Dictionary, Packet, codec, ffi, format, frame, media};
 use rl_audio::{Channels, Frame, RATE};
+use rl_core::Hold;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -114,6 +116,14 @@ const SYSTEM: &CStr = if cfg!(windows) {
 
 /// Appareils branchés. Bloquant (jusqu'à quelques secondes) : hors de l'interface.
 pub fn devices() -> Vec<CaptureDevice> {
+    match ask(Question::Devices, |_| true) {
+        Ok(Answer::Devices(list)) => list,
+        Err(true) => devices_here(),
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn devices_here() -> Vec<CaptureDevice> {
     let mut list = decklink::devices();
     let native = !list.is_empty();
     list.extend(aja::devices());
@@ -171,14 +181,25 @@ static LINES: Mutex<String> = Mutex::new(String::new());
 /// Formats annoncés par l'appareil, du plus intéressant au moins intéressant.
 /// Vide si l'appareil est déjà utilisé ou ne dit rien. Bloquant.
 pub fn modes(device: &CaptureDevice) -> Vec<CaptureMode> {
+    if !matches!(device.driver, Driver::System | Driver::DeckLink) {
+        // Ici le format est toujours celui du signal.
+        return Vec::new();
+    }
+    match ask(Question::Modes(device.clone()), |_| true) {
+        Ok(Answer::Modes(list)) => list,
+        Err(true) => modes_here(device),
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn modes_here(device: &CaptureDevice) -> Vec<CaptureMode> {
     match device.driver {
         Driver::System => {}
         Driver::DeckLink => return decklink::modes(device),
-        // Ici le format est toujours celui du signal.
         _ => return Vec::new(),
     }
-    let _one = LISTING.lock().unwrap();
-    LINES.lock().unwrap().clear();
+    let _one = LISTING.hold();
+    LINES.hold().clear();
     let mut options = Dictionary::new();
     options.set(
         if cfg!(windows) { "list_options" } else { "list_formats" },
@@ -194,7 +215,7 @@ pub fn modes(device: &CaptureDevice) -> Vec<CaptureMode> {
         ffi::av_log_set_callback(Some(ffi::av_log_default_callback));
         ffi::av_log_set_level(level);
     }
-    let text = std::mem::take(&mut *LINES.lock().unwrap());
+    let text = std::mem::take(&mut *LINES.hold());
     let mut modes = parse_modes(&text);
     modes.sort_by(|a, b| score(b).total_cmp(&score(a)));
     modes

@@ -11,10 +11,17 @@ rl-gpu.workspace = true
 base64 = "0.23"
 libloading = "0.8"
 log.workspace = true
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde.workspace = true
 serde_json.workspace = true
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "device", "filter", "format", "software-resampling", "software-scaling"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Memory"] }
 
 [dev-dependencies]
 tempfile = "3"

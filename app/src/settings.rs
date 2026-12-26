@@ -1,5 +1,6 @@
 //! Réglages conservés d'un lancement à l'autre, et panneau de mesures.
 use crate::i18n::t;
+use crate::memory;
 use crate::theme;
 use crate::{record, stream};
 use eframe::egui::{self, Rect, RichText, Sense, Shape, Stroke, pos2, vec2};
@@ -166,7 +167,7 @@ impl Panel {
                 t("Vidéos en avance", "Buffered video"),
                 format!("{} / {} Mo", s.buffered >> 20, s.budget >> 20),
             );
-            let ram = memory_stats::memory_stats().map_or(0, |m| m.physical_mem >> 20);
+            let ram = memory::used() >> 20;
             row(t("RAM du logiciel", "Process RAM"), format!("{ram} Mo"));
         });
         ui.colored_label(theme::MUTED, &self.gpu);

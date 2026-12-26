@@ -3,6 +3,7 @@ use crate::feed::{Feed, Shot};
 use crate::model::Route;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use rl_audio::Frame;
+use rl_core::Hold;
 use rl_core::{FrameRate, VideoFormat};
 use rl_gpu::{Compositor, Target, nv12_size};
 use rl_media::{Address, Broadcast, Link, LinkStatus, StreamSettings};
@@ -95,7 +96,7 @@ impl Streamer {
         let thread = std::thread::Builder::new()
             .name("encodage".into())
             .spawn(move || encoding.run(rx, start))
-            .map_err(|e| shared.lock().unwrap().status.error = Some(e.to_string()))
+            .map_err(|e| shared.hold().status.error = Some(e.to_string()))
             .ok();
         let mut s = Self { config, scaled: None, feed: Feed::default(), tx: Some(tx), shared, thread };
         s.resize(comp, format);
@@ -122,7 +123,7 @@ impl Streamer {
     }
 
     fn ready(&self) -> bool {
-        self.shared.lock().unwrap().ready
+        self.shared.hold().ready
     }
 
     pub fn listen(&mut self, block: &[Frame], elapsed: u64) {
@@ -138,7 +139,7 @@ impl Streamer {
     }
 
     pub fn status(&self) -> StreamingStatus {
-        self.shared.lock().unwrap().status.clone()
+        self.shared.hold().status.clone()
     }
 
     /// Ferme sans attendre ; à joindre plus tard.
@@ -171,7 +172,7 @@ impl Encoding {
     fn run(mut self, rx: Receiver<Order>, format: ((u32, u32), FrameRate)) {
         let opened = self.open(format, 0);
         self.report(opened);
-        self.shared.lock().unwrap().ready = true;
+        self.shared.hold().ready = true;
         for order in rx {
             let done = match order {
                 Order::Shot(shot) => self.write(shot),
@@ -189,7 +190,7 @@ impl Encoding {
 
     fn report(&mut self, done: Result<(), String>) {
         let failed = done.is_err();
-        let mut shared = self.shared.lock().unwrap();
+        let mut shared = self.shared.hold();
         let s = &mut shared.status;
         if let Err(e) = done {
             log::error!("stream : {e}");

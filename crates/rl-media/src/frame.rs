@@ -1,12 +1,17 @@
+use crate::isolated::{Shape, Slot};
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::{color, frame};
 use rl_gpu::{Matrix, PixelLayout, Plane, VideoImage};
 
 /// Image décodée. Elle garde le tampon de FFmpeg tel quel : aucune copie en RAM
 /// entre le décodeur et la carte graphique.
-pub struct VideoFrame {
-    inner: frame::Video,
-    layout: PixelLayout,
+pub struct VideoFrame(Pixels);
+
+enum Pixels {
+    /// Décodée ici.
+    Ours { inner: frame::Video, layout: PixelLayout },
+    /// Décodée par un autre processus, lignes serrées, plans à la suite.
+    Shared { slot: Slot, shape: Shape },
 }
 
 /// Disposition GPU équivalente, si le format passe sans conversion.
@@ -27,64 +32,120 @@ impl VideoFrame {
         // Un pas négatif désigne une image stockée à l'envers.
         let upright = (0..inner.planes()).all(|i| unsafe { (*inner.as_ptr()).linesize[i] } > 0);
         match layout_of(inner.format()) {
-            Some(layout) if upright => Ok(Self { inner, layout }),
+            Some(layout) if upright => Ok(Self(Pixels::Ours { inner, layout })),
             _ => Err(inner),
         }
     }
 
+    /// `None` si l'emplacement ne contient pas ce que la description annonce.
+    pub(crate) fn shared(slot: Slot, shape: Shape) -> Option<Self> {
+        let sides = 1..=MAX_SIDE;
+        let sane = sides.contains(&shape.width) && sides.contains(&shape.height);
+        (sane && slot.read().len() >= packed(rows(&shape))).then_some(Self(Pixels::Shared { slot, shape }))
+    }
+
+    fn shape(&self) -> Shape {
+        match &self.0 {
+            Pixels::Ours { inner, layout } => {
+                let (width, height) = (inner.width(), inner.height());
+                let full_range = inner.color_range() == color::Range::JPEG
+                    || matches!(inner.format(), Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P);
+                let matrix = matrix(inner.color_space(), width, height);
+                Shape { width, height, layout: *layout, matrix, full_range }
+            }
+            Pixels::Shared { shape, .. } => *shape,
+        }
+    }
+
     pub fn size(&self) -> (u32, u32) {
-        (self.inner.width(), self.inner.height())
+        let s = self.shape();
+        (s.width, s.height)
     }
 
     /// Octets occupés en mémoire centrale.
     pub fn bytes(&self) -> usize {
-        self.rows()
-            .into_iter()
-            .flatten()
-            .map(|(_, rows)| rows)
-            .zip(0..)
-            .map(|(rows, i)| self.inner.stride(i) * rows as usize)
-            .sum()
+        match &self.0 {
+            Pixels::Ours { inner, .. } => {
+                let planes = rows(&self.shape()).into_iter().flatten().enumerate();
+                planes.map(|(i, (_, count))| inner.stride(i) * count as usize).sum()
+            }
+            Pixels::Shared { slot, .. } => slot.read().len(),
+        }
     }
 
-    /// (octets utiles par ligne, nombre de lignes) de chaque plan.
-    fn rows(&self) -> [Option<(u32, u32)>; 3] {
-        let (w, h) = self.size();
-        match self.layout {
-            PixelLayout::Planar { sx, sy } => {
-                let c = Some((w.div_ceil(1 << sx), h.div_ceil(1 << sy)));
-                [Some((w, h)), c, c]
+    /// Octets nécessaires pour la donner à un autre processus.
+    pub(crate) fn packed(&self) -> usize {
+        packed(rows(&self.shape()))
+    }
+
+    /// Recopie l'image, lignes serrées. `to` doit faire au moins `packed` octets.
+    pub(crate) fn pack(&self, mut to: &mut [u8]) -> Shape {
+        let shape = self.shape();
+        let planes = self.image().planes;
+        for ((row, count), plane) in rows(&shape).into_iter().flatten().zip(planes.into_iter().flatten()) {
+            let (row, stride) = (row as usize, plane.stride as usize);
+            let (here, rest) = to.split_at_mut(row * count as usize);
+            if stride == row {
+                here.copy_from_slice(&plane.data[..here.len()]);
+            } else {
+                for (to, from) in here.chunks_exact_mut(row).zip(plane.data.chunks(stride)) {
+                    to.copy_from_slice(&from[..row]);
+                }
             }
-            PixelLayout::Nv12 => [Some((w, h)), Some((w.div_ceil(2) * 2, h.div_ceil(2))), None],
-            PixelLayout::Rgba => [Some((w * 4, h)), None, None],
+            to = rest;
         }
+        shape
     }
 
     pub fn image(&self) -> VideoImage<'_> {
-        let (width, height) = self.size();
-        let rows = self.rows();
-        let planes = std::array::from_fn(|i| {
-            rows[i].map(|(row, count)| {
-                let stride = self.inner.stride(i);
-                let len = stride * (count as usize - 1) + row as usize;
-                // SAFETY: FFmpeg garantit `count` lignes de `stride` octets, la
-                // dernière contenant au moins `row` octets. Le tampon vit
-                // autant que `self`.
-                let data = unsafe { std::slice::from_raw_parts((*self.inner.as_ptr()).data[i], len) };
-                Plane { data, stride: stride as u32 }
-            })
-        });
-        let full_range = self.inner.color_range() == color::Range::JPEG
-            || matches!(self.inner.format(), Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P);
-        VideoImage {
-            width,
-            height,
-            layout: self.layout,
-            planes,
-            matrix: matrix(self.inner.color_space(), width, height),
-            full_range,
-        }
+        let shape = self.shape();
+        let rows = rows(&shape);
+        let planes = match &self.0 {
+            Pixels::Ours { inner, .. } => std::array::from_fn(|i| {
+                rows[i].map(|(row, count)| {
+                    let stride = inner.stride(i);
+                    let len = stride * (count as usize - 1) + row as usize;
+                    // SAFETY: FFmpeg garantit `count` lignes de `stride` octets, la
+                    // dernière contenant au moins `row` octets. Le tampon vit
+                    // autant que `self`.
+                    let data = unsafe { std::slice::from_raw_parts((*inner.as_ptr()).data[i], len) };
+                    Plane { data, stride: stride as u32 }
+                })
+            }),
+            Pixels::Shared { slot, .. } => {
+                let mut rest = slot.read();
+                rows.map(|r| {
+                    r.map(|(row, count)| {
+                        let (data, after) = rest.split_at(row as usize * count as usize);
+                        rest = after;
+                        Plane { data, stride: row }
+                    })
+                })
+            }
+        };
+        let Shape { width, height, layout, matrix, full_range } = shape;
+        VideoImage { width, height, layout, planes, matrix, full_range }
     }
+}
+
+/// Plus grand côté accepté d'un autre processus.
+const MAX_SIDE: u32 = 16_384;
+
+/// (octets utiles par ligne, nombre de lignes) de chaque plan.
+fn rows(s: &Shape) -> [Option<(u32, u32)>; 3] {
+    let (w, h) = (s.width, s.height);
+    match s.layout {
+        PixelLayout::Planar { sx, sy } => {
+            let c = Some((w.div_ceil(1 << sx), h.div_ceil(1 << sy)));
+            [Some((w, h)), c, c]
+        }
+        PixelLayout::Nv12 => [Some((w, h)), Some((w.div_ceil(2) * 2, h.div_ceil(2))), None],
+        PixelLayout::Rgba => [Some((w * 4, h)), None, None],
+    }
+}
+
+fn packed(rows: [Option<(u32, u32)>; 3]) -> usize {
+    rows.into_iter().flatten().map(|(row, count)| row as usize * count as usize).sum()
 }
 
 /// Sans indication, l'usage veut BT.709 en HD et BT.601 en SD.
@@ -185,5 +246,5 @@ pub fn test_card(width: u32, height: u32) -> VideoFrame {
         }
     }
     inner.set_color_range(color::Range::JPEG);
-    VideoFrame { inner, layout: PixelLayout::Rgba }
+    VideoFrame(Pixels::Ours { inner, layout: PixelLayout::Rgba })
 }

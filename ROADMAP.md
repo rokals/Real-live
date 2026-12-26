@@ -54,7 +54,8 @@ Avant l'audio : le son devra savoir quel programme il suit.
 - [x] **0.5.4** Inspecteur des entrées, fenêtre « + Entrée », niveaux en LUFS
 - [x] **0.5.5** Enregistrement de chaque programme (encodeurs matériels)
 - [x] **0.5.6** Stream RTMP et SRT, reconnexion automatique
-- [ ] **0.5.7** Enregistrement ISO de chaque source, audio et vidéo
+- [x] **0.5.7** Le socle : lecture isolée, relance automatique sur le même show, rapports de plantage
+- [ ] **0.5.8** Enregistrement ISO de chaque source, audio et vidéo
 
 ## Phase 6 — Titrage et direct (0.6.x)
 
@@ -79,7 +80,7 @@ Avant l'audio : le son devra savoir quel programme il suit.
 
 ## Phase 9 — Stabilisation (0.9.x → 1.0)
 
-- [ ] **0.9.0** Reprise après crash et perte du GPU
+- [ ] **0.9.0** Encodage et sorties dans leurs propres processus
 - [ ] **0.9.1** Essais longue durée (24 h), fuites, matériel débranché en direct
 - [ ] **0.9.2** Mises à jour signées, installeur Windows, paquet macOS
 - [ ] **1.0.0** Prêt pour un vrai show

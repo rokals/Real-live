@@ -1,9 +1,12 @@
 //! Piste son d'un fichier. Elle a son propre fil et suit la position de
 //! l'image : c'est toujours l'image qui commande.
+use crate::bell::Bell;
+use crate::isolated::{self, Outlet, Wanted};
 use crate::player::Range;
 use ffmpeg_next::software::resampling;
 use ffmpeg_next::{Error, Packet, codec, ffi, format, frame, media};
 use rl_audio::{Declick, Frame, RATE, SILENCE};
+use rl_core::Hold;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -14,10 +17,10 @@ const AHEAD: usize = RATE as usize * 6 / 10;
 /// dessous, personne ne le remarque ; recaler sans cesse s'entendrait.
 const TOLERANCE: f64 = 0.045;
 
-struct Chunk {
+pub(crate) struct Chunk {
     /// Instant dans le média.
-    time: f64,
-    frames: Vec<Frame>,
+    pub time: f64,
+    pub frames: Vec<Frame>,
 }
 
 impl Chunk {
@@ -40,11 +43,94 @@ struct State {
     end: Option<f64>,
     /// Jusqu'où le décodeur est allé.
     tail: f64,
+    /// Dernière demande transmise à un autre processus.
+    served: u64,
+    /// La file vient d'être vidée sous le lecteur.
+    broken: bool,
 }
 
-struct Shared {
+impl State {
+    fn ahead(&self) -> usize {
+        self.queue.iter().map(|c| c.frames.len()).sum()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Shared {
     state: Mutex<State>,
     wake: Condvar,
+    /// Pour le fil qui fait le lien avec un processus de lecture.
+    bell: Arc<Bell>,
+    /// Présent dans ce processus-là : le son part par ici.
+    outlet: Option<Arc<Outlet>>,
+}
+
+/// De quoi piloter un son décodé dans un autre processus.
+impl Shared {
+    pub fn new(bell: Arc<Bell>) -> Self {
+        Self { bell, ..Default::default() }
+    }
+
+    pub fn remote(outlet: Arc<Outlet>) -> Self {
+        Self { outlet: Some(outlet), ..Default::default() }
+    }
+
+    fn notify(&self) {
+        self.wake.notify_all();
+        self.bell.ring();
+    }
+
+    pub fn wanted(&self) -> Wanted {
+        let mut s = self.state.hold();
+        if s.generation != s.served {
+            // Ce que ferait le décodeur en voyant une nouvelle demande.
+            s.served = s.generation;
+            (s.tail, s.end) = (s.seek_to, None);
+        }
+        let (generation, seek_to, range, looping) = (s.generation, s.seek_to, s.range, s.looping);
+        Wanted { generation, seek_to, range, reduce: 1, looping }
+    }
+
+    pub fn order(&self, generation: u64, seek_to: f64, range: Range, looping: bool) {
+        let mut s = self.state.hold();
+        (s.generation, s.seek_to, s.range, s.looping) = (generation, seek_to, range, looping);
+        drop(s);
+        self.wake.notify_all();
+    }
+
+    /// Vrai si la suite est attendue, ou si elle n'intéresse plus personne.
+    pub fn has_room(&self, generation: u64) -> bool {
+        let s = self.state.hold();
+        s.generation != generation || s.ahead() < AHEAD
+    }
+
+    pub fn set_present(&self) {
+        self.state.hold().present = true;
+    }
+
+    pub fn store(&self, generation: u64, chunk: Chunk) {
+        let mut s = self.state.hold();
+        if s.generation == generation {
+            s.tail = chunk.end();
+            s.queue.push_back(chunk);
+        }
+    }
+
+    pub fn ended(&self, generation: u64, at: f64) {
+        let mut s = self.state.hold();
+        if s.generation == generation {
+            s.end = Some(at);
+        }
+    }
+
+    /// Le décodeur est tombé : le suivant reprendra ici.
+    pub fn restart(&self, to: f64) {
+        let mut s = self.state.hold();
+        s.generation += 1;
+        s.seek_to = to;
+        s.queue.clear();
+        s.broken = true;
+    }
 }
 
 pub(crate) struct Track {
@@ -61,44 +147,32 @@ pub(crate) struct Track {
 }
 
 impl Track {
-    pub fn open(path: PathBuf) -> Self {
-        let shared = Arc::new(Shared { state: Mutex::default(), wake: Condvar::new() });
-        let worker = shared.clone();
-        let run = move || {
-            if let Err(e) = decode(&path, &worker)
-                && e != Error::StreamNotFound
-            {
-                log::warn!("son de {} : {e}", path.display());
-            }
-        };
-        if let Err(e) = std::thread::Builder::new().name("son".into()).spawn(run) {
-            log::error!("fil du son : {e}");
-        }
+    pub fn new(shared: Arc<Shared>) -> Self {
         Self { shared, used: 0, cursor: None, waiting: None, base: 0.0, declick: Declick::default() }
     }
 
     pub fn present(&self) -> bool {
-        self.shared.state.lock().unwrap().present
+        self.shared.state.hold().present
     }
 
     pub fn set_looping(&self, on: bool) {
-        self.shared.state.lock().unwrap().looping = on;
-        self.shared.wake.notify_all();
+        self.shared.state.hold().looping = on;
+        self.shared.notify();
     }
 
     /// À suivre d'un `cue`, qui l'applique.
     pub fn set_range(&self, range: Range) {
-        self.shared.state.lock().unwrap().range = range;
+        self.shared.state.hold().range = range;
     }
 
     /// Prépare le son à cet endroit, pour qu'il parte sans délai.
     pub fn cue(&mut self, to: f64) {
-        let mut s = self.shared.state.lock().unwrap();
+        let mut s = self.shared.state.hold();
         s.generation += 1;
         s.seek_to = to;
         s.queue.clear();
         drop(s);
-        self.shared.wake.notify_all();
+        self.shared.notify();
         (self.used, self.cursor, self.waiting, self.base) = (0, None, Some(to), to);
     }
 
@@ -128,9 +202,12 @@ impl Track {
     /// directement ce qui précède.
     fn fill(&mut self, at: f64, out: &mut [Frame]) -> (usize, bool) {
         let shared = self.shared.clone();
-        let mut s = shared.state.lock().unwrap();
+        let mut s = shared.state.hold();
         if !s.present || self.waiting.is_some() && s.queue.is_empty() {
             return (0, true);
+        }
+        if std::mem::take(&mut s.broken) {
+            (self.used, self.cursor) = (0, None);
         }
         self.waiting = None;
         let (want, jumped) = match self.cursor {
@@ -152,7 +229,7 @@ impl Track {
                 if last.is_some_and(|l| want >= l) && !over {
                     s.queue.clear();
                     self.used = 0;
-                    shared.wake.notify_all();
+                    shared.notify();
                 }
             } else if want < self.base || s.queue.front().is_none_or(|c| c.time <= want) {
                 drop(s);
@@ -188,15 +265,15 @@ impl Track {
             }
         }
         self.cursor = Some(cursor);
-        shared.wake.notify_all();
+        shared.notify();
         (done, jumped)
     }
 }
 
 impl Drop for Track {
     fn drop(&mut self) {
-        self.shared.state.lock().unwrap().stop = true;
-        self.shared.wake.notify_all();
+        self.shared.state.hold().stop = true;
+        self.shared.notify();
     }
 }
 
@@ -248,6 +325,23 @@ pub fn measure(
     path: &Path,
     range: Range,
     mut progress: impl FnMut(f64) -> bool,
+) -> Result<Option<(f32, f32)>, String> {
+    let apart = isolated::measure(path, range, &mut progress);
+    apart.unwrap_or_else(|| measure_here(path, range, progress))
+}
+
+pub(crate) fn measure_here(
+    path: &Path,
+    range: Range,
+    progress: impl FnMut(f64) -> bool,
+) -> Result<Option<(f32, f32)>, String> {
+    scan(path, range, progress).map_err(|e| e.to_string())
+}
+
+fn scan(
+    path: &Path,
+    range: Range,
+    mut progress: impl FnMut(f64) -> bool,
 ) -> Result<Option<(f32, f32)>, Error> {
     let mut input = format::input(path)?;
     let stream = input.streams().best(media::Type::Audio).ok_or(Error::StreamNotFound)?;
@@ -292,6 +386,21 @@ pub fn measure(
     }
 }
 
+/// Décode ici, sur son propre fil.
+pub(crate) fn spawn(path: PathBuf, shared: Arc<Shared>) {
+    if let Err(e) = std::thread::Builder::new().name("son".into()).spawn(move || run(&path, &shared)) {
+        log::error!("fil du son : {e}");
+    }
+}
+
+pub(crate) fn run(path: &Path, shared: &Shared) {
+    if let Err(e) = decode(path, shared)
+        && e != Error::StreamNotFound
+    {
+        log::warn!("son de {} : {e}", path.display());
+    }
+}
+
 fn decode(path: &Path, shared: &Shared) -> Result<(), Error> {
     let mut input = format::input(path)?;
     let cover = format::stream::Disposition::ATTACHED_PIC;
@@ -311,7 +420,10 @@ fn decode(path: &Path, shared: &Shared) -> Result<(), Error> {
             unsafe { (*s.as_mut_ptr()).discard = ffi::AVDiscard::AVDISCARD_ALL };
         }
     }
-    shared.state.lock().unwrap().present = true;
+    shared.set_present();
+    if let Some(o) = &shared.outlet {
+        o.sound_present();
+    }
 
     let mut resampler = Resampler::default();
     let mut generation = 0;
@@ -324,7 +436,7 @@ fn decode(path: &Path, shared: &Shared) -> Result<(), Error> {
     loop {
         // Place dans la file, ou nouvelle recherche.
         let restart = {
-            let mut s = shared.state.lock().unwrap();
+            let mut s = shared.state.hold();
             loop {
                 if s.stop {
                     return Ok(());
@@ -336,12 +448,19 @@ fn decode(path: &Path, shared: &Shared) -> Result<(), Error> {
                     range = s.range;
                     break Some(s.seek_to);
                 }
-                if s.queue.iter().map(|c| c.frames.len()).sum::<usize>() < AHEAD {
+                if s.ahead() < AHEAD {
                     break None;
                 }
                 s = shared.wake.wait(s).unwrap();
             }
         };
+        if let (Some(o), None) = (&shared.outlet, restart) {
+            o.sound_room(generation);
+            // Une recherche a pu arriver pendant l'attente.
+            if shared.state.hold().generation != generation {
+                continue;
+            }
+        }
         if let Some(to) = restart {
             rewind(&mut input, &mut decoder, to + start);
             (target, next) = (to, None);
@@ -385,18 +504,20 @@ fn decode(path: &Path, shared: &Shared) -> Result<(), Error> {
                 chunk.frames.drain(..extra.min(chunk.frames.len()));
                 chunk.time = target;
             }
-            let mut s = shared.state.lock().unwrap();
-            if s.generation == generation {
-                s.tail = chunk.end();
-                s.queue.push_back(chunk);
+            match &shared.outlet {
+                Some(o) => o.sound(generation, chunk.time, &chunk.frames),
+                None => shared.store(generation, chunk),
             }
         }
         if !ended {
             continue;
         }
         // Fin du fichier : on attend, ou on repart pour un tour.
-        let mut s = shared.state.lock().unwrap();
+        let mut s = shared.state.hold();
         s.end = next.or(s.end).or(Some(target));
+        if let (Some(o), Some(at)) = (&shared.outlet, s.end) {
+            o.sound_end(generation, at);
+        }
         let empty = next.is_none() && target == range.start;
         loop {
             if s.stop || s.generation != generation {

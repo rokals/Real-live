@@ -90,6 +90,17 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then dir=$(cygpath -w "$PWD/ajantv2"); else dir=$PWD/ajantv2; fi
           echo "AJANTV2_DIR=$dir" >> "$GITHUB_ENV"
       - run: cargo test --workspace --release
+      # Les mêmes essais, médias lus dans leurs propres processus comme en vrai.
+      - run: |
+          cargo build --release -p rl-media --bins
+          host=$PWD/target/release/rl-host
+          if [ "$RUNNER_OS" = Windows ]; then host=$(cygpath -w "$host.exe"); fi
+          REAL_LIVE_HOST=$host cargo test --release -p rl-media -p rl-engine
+      # Le vrai logiciel, fait tomber et figé exprès.
+      - run: |
+          run=
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y xvfb; run="xvfb-run -a"; fi
+          $run cargo test --release -p real-live --test guardian -- --ignored --nocapture
       # Un plantage GPU peut être intermittent : on insiste.
       - run: for i in $(seq 6); do cargo test -q --release -p rl-gpu -p rl-engine || exit 1; done
       - run: cargo build --release -p real-live
@@ -102,9 +113,13 @@ jobs:
           cp ajantv2/LICENSE $out/LICENCE-AJA.txt
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/real-live.exe $out
+            7z a -tzip real-live-windows-symboles.zip ./target/release/real_live.pdb >/dev/null
             for l in avcodec avdevice avfilter avformat avutil swresample swscale; do cp ffmpeg/bin/$l-*.dll $out; done
             (cd dist && 7z a -tzip "../${{ matrix.asset }}" real-live >/dev/null)
           else
+            objcopy --only-keep-debug target/release/real-live real-live.debug
+            strip target/release/real-live
+            tar -czf real-live-linux-symboles.tar.gz real-live.debug
             cp target/release/real-live $out
             mkdir $out/lib
             for l in avcodec avdevice avfilter avformat avutil swresample swscale; do
@@ -118,7 +133,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}
+            real-live-*-symboles.*
           if-no-files-found: error
 
   lint:

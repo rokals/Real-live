@@ -3,8 +3,11 @@ use crate::capture::{self, CaptureSpec, Driver};
 use crate::convert::Converter;
 use crate::deinterlace::{Deinterlacer, is_interlaced};
 use crate::frame::VideoFrame;
+use crate::isolated::{self, Outlet};
 use ffmpeg_next::{Rational, frame};
 use rl_audio::{Bridge, Channels, Frame, Microphone, RATE, SpeakerState};
+use rl_core::Hold;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -18,7 +21,7 @@ const SILENCE: Duration = Duration::from_millis(1500);
 const RETRY: Duration = Duration::from_secs(1);
 const MAX_SIDE: u32 = 8192;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Signal {
     Connecting,
     Live,
@@ -61,22 +64,27 @@ struct EarState {
     rate: AtomicU32,
     heard: AtomicBool,
     channels: Channels,
+    outlet: Option<Arc<Outlet>>,
 }
 
 impl Ear {
-    fn new(channels: Channels) -> Self {
+    fn new(channels: Channels, outlet: Option<Arc<Outlet>>) -> Self {
         let bridge = Bridge::new(SOUND_AHEAD);
         Self(Arc::new(EarState {
             bridge,
             rate: AtomicU32::new(RATE),
             heard: AtomicBool::new(false),
             channels,
+            outlet,
         }))
     }
 
     pub fn push(&self, rate: u32, frames: &[Frame]) {
         if rate == 0 || frames.is_empty() {
             return;
+        }
+        if let Some(o) = &self.0.outlet {
+            return o.heard(rate, frames);
         }
         if self.0.rate.swap(rate, Relaxed) != rate {
             self.0.bridge.set_rates(rate, RATE);
@@ -101,9 +109,46 @@ pub(crate) struct Sink {
     only_changes: AtomicBool,
     only_sound: AtomicBool,
     pub ear: Ear,
+    outlet: Option<Arc<Outlet>>,
 }
 
 impl Sink {
+    /// `outlet` : dans un processus de lecture, tout repart par là.
+    pub fn new(channels: Channels, outlet: Option<Arc<Outlet>>) -> Self {
+        Self {
+            state: Mutex::new(State {
+                queue: VecDeque::new(),
+                status: LiveStatus {
+                    signal: Signal::Connecting,
+                    width: 0,
+                    height: 0,
+                    fps: 0.0,
+                    interlaced: false,
+                    aspect: 16.0 / 9.0,
+                    skipped: 0,
+                },
+                last: None,
+                window: (Instant::now(), 0),
+            }),
+            stop: AtomicBool::new(false),
+            program: AtomicBool::new(false),
+            preview: AtomicBool::new(false),
+            only_changes: AtomicBool::new(false),
+            only_sound: AtomicBool::new(false),
+            ear: Ear::new(channels, outlet.clone()),
+            outlet,
+        }
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Relaxed);
+    }
+
+    pub fn set_tally(&self, program: bool, preview: bool) {
+        self.program.store(program, Relaxed);
+        self.preview.store(preview, Relaxed);
+    }
+
     pub fn stopped(&self) -> bool {
         self.stop.load(Relaxed)
     }
@@ -115,24 +160,36 @@ impl Sink {
 
     /// La source n'envoie une image que lorsqu'elle change : son silence est normal.
     pub fn only_changes(&self) {
+        if let Some(o) = &self.outlet {
+            o.only_changes();
+        }
         self.only_changes.store(true, Relaxed);
     }
 
     /// Aucune image ne viendra jamais : c'est une radio, pas une caméra.
     pub fn only_sound(&self) {
+        if let Some(o) = &self.outlet {
+            return o.only_sound();
+        }
         self.only_sound.store(true, Relaxed);
         self.signal(Signal::Live);
     }
 
     pub fn signal(&self, signal: Signal) {
-        self.state.lock().unwrap().status.signal = signal;
+        if let Some(o) = &self.outlet {
+            return o.signal(signal);
+        }
+        self.state.hold().status.signal = signal;
     }
 
-    fn store(&self, frame: VideoFrame, aspect: f32, interlaced: bool) {
+    pub fn store(&self, frame: VideoFrame, aspect: f32, interlaced: bool) {
+        if let Some(o) = &self.outlet {
+            return o.live(&frame, aspect, interlaced);
+        }
         let (width, height) = frame.size();
         let now = Instant::now();
         let mut old = None;
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.hold();
         if s.queue.len() >= DEPTH {
             old = s.queue.pop_front();
             s.status.skipped += 1;
@@ -217,35 +274,18 @@ pub struct Live {
 
 impl Live {
     pub fn open(spec: CaptureSpec) -> Self {
-        let sink = Arc::new(Sink {
-            state: Mutex::new(State {
-                queue: VecDeque::new(),
-                status: LiveStatus {
-                    signal: Signal::Connecting,
-                    width: 0,
-                    height: 0,
-                    fps: 0.0,
-                    interlaced: false,
-                    aspect: 16.0 / 9.0,
-                    skipped: 0,
-                },
-                last: None,
-                window: (Instant::now(), 0),
-            }),
-            stop: AtomicBool::new(false),
-            program: AtomicBool::new(false),
-            preview: AtomicBool::new(false),
-            only_changes: AtomicBool::new(false),
-            only_sound: AtomicBool::new(false),
-            ear: Ear::new(spec.channels),
-        });
+        let sink = Arc::new(Sink::new(spec.channels, None));
         if spec.driver == Driver::Sound {
             let card = Some(Microphone::open(spec.id, spec.channels));
             return Self { sink, card, alone: true };
         }
         let card = spec.sound.as_ref().map(|s| Microphone::open(s.id.clone(), spec.channels));
         let worker = sink.clone();
-        let spawned = std::thread::Builder::new().name("capture".into()).spawn(move || run(&spec, &worker));
+        let spawned = std::thread::Builder::new().name("capture".into()).spawn(move || {
+            if isolated::live(&spec, &worker).is_err() {
+                keep_reading(&spec, &worker);
+            }
+        });
         if let Err(e) = spawned {
             sink.signal(Signal::Lost(e.to_string()));
         }
@@ -254,7 +294,7 @@ impl Live {
 
     /// Image suivante à montrer, s'il y en a une nouvelle.
     pub fn advance(&mut self) -> Option<VideoFrame> {
-        let mut s = self.sink.state.lock().unwrap();
+        let mut s = self.sink.state.hold();
         if s.status.signal == Signal::Live && s.last.is_some_and(|t| t.elapsed() > SILENCE) {
             if !self.sink.only_changes.load(Relaxed) {
                 s.status.signal = Signal::Silent;
@@ -285,12 +325,11 @@ impl Live {
 
     /// Prévient la source, si elle sait l'afficher (voyant d'une caméra NDI).
     pub fn set_tally(&self, program: bool, preview: bool) {
-        self.sink.program.store(program, Relaxed);
-        self.sink.preview.store(preview, Relaxed);
+        self.sink.set_tally(program, preview);
     }
 
     pub fn status(&self) -> LiveStatus {
-        let mut status = self.sink.state.lock().unwrap().status.clone();
+        let mut status = self.sink.state.hold().status.clone();
         if let (true, Some(card)) = (self.alone, &self.card) {
             status.signal = match card.state() {
                 SpeakerState::Opening => Signal::Connecting,
@@ -304,13 +343,13 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
-        self.sink.stop.store(true, Relaxed);
+        self.sink.stop();
     }
 }
 
 /// Ouvre l'appareil et recommence tant qu'il le faut : un câble débranché en
 /// plein show doit se rebrancher sans toucher au logiciel.
-fn run(spec: &CaptureSpec, sink: &Sink) {
+pub(crate) fn keep_reading(spec: &CaptureSpec, sink: &Sink) {
     let mut last = String::new();
     while !sink.stopped() {
         let error = match capture::read(spec, sink) {

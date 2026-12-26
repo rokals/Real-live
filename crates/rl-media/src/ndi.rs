@@ -9,11 +9,12 @@ use crate::output::{Output, Shot};
 use ffmpeg_next::format::Pixel;
 use libloading::Library;
 use rl_audio::RATE;
+use rl_core::Hold;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Raw = *mut c_void;
 
@@ -184,7 +185,7 @@ fn load() -> Option<Ndi> {
                 return None;
             }
             let options = FindOptions { local: true, groups: ptr::null(), extra_ips: ptr::null() };
-            *ndi.finder.lock().unwrap() = Finder(find_create(&options));
+            *ndi.finder.hold() = Finder(find_create(&options));
             log::info!("NDI chargé depuis {}", path.display());
             return Some(ndi);
         }
@@ -205,7 +206,7 @@ pub fn available() -> bool {
 impl Ndi {
     /// Sources visibles : (nom, adresse).
     fn sources(&self) -> Vec<(String, String)> {
-        let finder = self.finder.lock().unwrap();
+        let finder = self.finder.hold();
         if finder.0.is_null() {
             return Vec::new();
         }
@@ -233,9 +234,14 @@ impl Ndi {
 pub(crate) fn devices() -> Vec<CaptureDevice> {
     let Some(ndi) = ndi() else { return Vec::new() };
     if ndi.sources().is_empty() {
-        let finder = ndi.finder.lock().unwrap();
-        // SAFETY: chercheur valide sous verrou. Deux secondes suffisent en général.
-        unsafe { (ndi.find_wait)(finder.0, 2000) };
+        let finder = ndi.finder.hold();
+        // SAFETY: chercheur valide sous verrou. Deux secondes suffisent en général ;
+        // les sources arrivent une à une, on attend qu'elles se taisent.
+        let start = Instant::now();
+        let mut wait = 2000;
+        while unsafe { (ndi.find_wait)(finder.0, wait) } && start.elapsed() < Duration::from_secs(3) {
+            wait = 400;
+        }
     }
     let device = |(name, _): (String, String)| CaptureDevice { driver: Driver::Ndi, id: name.clone(), name };
     ndi.sources().into_iter().map(device).collect()

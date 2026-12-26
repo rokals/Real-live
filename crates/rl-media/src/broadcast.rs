@@ -5,6 +5,7 @@ use crate::encode::{Codec, Maker, Wanted};
 use crate::program::{PICTURE, ProgramEncoder, Tracks};
 use ffmpeg_next::{Dictionary, Error, Packet, Rational, Rescale, ffi, format};
 use rl_audio::{Frame, RATE};
+use rl_core::Hold;
 use std::collections::VecDeque;
 use std::ffi::{CString, c_int, c_void};
 use std::fmt;
@@ -197,7 +198,7 @@ struct Queue {
 
 impl Queue {
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap()
+        self.inner.hold()
     }
 
     fn start(&self, tracks: Tracks) {
@@ -220,7 +221,7 @@ impl Queue {
             let base = q.tracks.as_ref().map_or(0.0, |t| f64::from(t.bases[PICTURE]));
             let pictures = q.packets.iter().filter(|p| p.0 == PICTURE).count();
             if pictures as f64 * base > LATE {
-                self.status.lock().unwrap().skipped += pictures as u64;
+                self.status.hold().skipped += pictures as u64;
                 q.packets.clear();
             }
         }
@@ -241,7 +242,7 @@ impl Queue {
     }
 
     fn set(&self, state: LinkState) {
-        self.status.lock().unwrap().state = state;
+        self.status.hold().state = state;
     }
 }
 
@@ -277,7 +278,7 @@ impl Link {
     }
 
     pub fn status(&self) -> LinkStatus {
-        self.queue.status.lock().unwrap().clone()
+        self.queue.status.hold().clone()
     }
 
     fn close(&self) {
@@ -293,7 +294,7 @@ impl Drop for Link {
     fn drop(&mut self) {
         self.close();
         if let Some(t) = self.thread.take() {
-            let mut leaving = FAREWELL.lock().unwrap();
+            let mut leaving = FAREWELL.hold();
             leaving.retain(|t| !t.is_finished());
             leaving.push(t);
         }
@@ -305,7 +306,7 @@ static FAREWELL: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 /// Attend que les connexions fermées aient dit au revoir : à appeler avant de
 /// quitter, sinon la plateforme croit à une coupure.
 pub fn farewell() {
-    let threads = std::mem::take(&mut *FAREWELL.lock().unwrap());
+    let threads = std::mem::take(&mut *FAREWELL.hold());
     threads.into_iter().for_each(|t| _ = t.join());
 }
 
@@ -357,7 +358,7 @@ fn run(queue: &Arc<Queue>, address: &Address) {
         let reason = explain(e);
         log::warn!("stream {} : {reason} ; essai {tries}", address.id);
         {
-            let mut s = queue.status.lock().unwrap();
+            let mut s = queue.status.hold();
             // Une première connexion ratée n'est pas une coupure.
             s.drops += matches!(s.state, LinkState::Live(_)) as u32;
             s.state = LinkState::Retrying(reason, tries);
@@ -466,7 +467,7 @@ impl Connection {
                 queue.patience(Some(PATIENCE));
                 self.tracks.write(&mut self.output, p, n)?;
             }
-            let mut s = queue.status.lock().unwrap();
+            let mut s = queue.status.hold();
             s.state = LinkState::Live(begun.elapsed().as_secs());
             if since.elapsed() >= MEASURE {
                 s.kilobits = (bytes as f64 * 8.0 / 1000.0 / since.elapsed().as_secs_f64()) as u32;
