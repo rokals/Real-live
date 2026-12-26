@@ -140,6 +140,12 @@ fn sound_loops_with_its_part_of_the_file() {
     let mut p = open(f);
     p.set_range(Range::new(0.7, 2.3));
     p.set_looping(true);
+    // La première image du fichier est blanche elle aussi : on attend celle du morceau.
+    let t = Instant::now();
+    while p.advance(0.0).is_none() || p.status().position < 0.69 {
+        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", p.status());
+        std::thread::sleep(Duration::from_millis(5));
+    }
     std::thread::sleep(Duration::from_millis(200));
     p.set_playing(true);
     // Deux éclairs par tour de 1,6 s.
