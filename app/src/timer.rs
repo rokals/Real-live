@@ -134,6 +134,7 @@ fn day_name(z: &ZonedDateTime) -> String {
 fn target(ui: &mut Ui, target: &mut i64) {
     let z = local(*target);
     let mut new = None;
+    let wide = ui.available_width() > 345.0;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let mut parts = [z.hour(), z.minute(), z.second()];
@@ -144,7 +145,11 @@ fn target(ui: &mut Ui, target: &mut i64) {
         }
         let changed = z.with().hour(parts[0]).minute(parts[1]).second(parts[2]).build();
         new = changed.ok().filter(|n| *n != z);
-        ui.add_space(6.0);
+        if wide {
+            ui.add_space(6.0);
+        } else {
+            ui.end_row();
+        }
         let step = |days: i64| z.checked_add(days.days()).ok();
         if icons::button(ui, Icon::Previous, theme::TEXT, t("La veille", "Day before")).clicked() {
             new = step(-1);
