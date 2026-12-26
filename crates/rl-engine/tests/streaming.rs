@@ -110,6 +110,12 @@ fn a_smaller_picture_goes_to_several_platforms() {
     let snap = e.snapshot();
     let (status, stats) = (&snap.streams[0], &snap.streams[0].links[0]);
     assert!(live(&snap, 0, 4) && stats.drops == 0 && status.error.is_none(), "{status:?}");
+    // Le serveur analyse un moment de flux avant d'écrire.
+    let begun = Instant::now();
+    while ["a.ts", "b.ts"].iter().any(|n| width(&file(n)).is_empty()) {
+        assert!(begun.elapsed() < Duration::from_secs(30), "aucune image reçue");
+        std::thread::sleep(Duration::from_millis(200));
+    }
     // Quitter le logiciel dit au revoir aux serveurs, sans traîner.
     let t = Instant::now();
     drop(e);

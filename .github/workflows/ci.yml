@@ -102,7 +102,7 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y xvfb libxkbcommon-x11-0; run="xvfb-run -a"; fi
           $run cargo test --release -p real-live --test guardian -- --ignored --nocapture
       # Un plantage GPU peut être intermittent : on insiste.
-      - run: for i in $(seq 6); do cargo test -q --release -p rl-gpu -p rl-engine || exit 1; done
+      - run: for i in $(seq 6); do cargo test -q --release -p rl-gpu -p rl-engine --test render --test engine || exit 1; done
       - run: cargo build --release -p real-live
       - name: Archive
         run: |

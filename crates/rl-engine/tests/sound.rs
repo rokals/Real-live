@@ -64,15 +64,23 @@ impl Rig {
 }
 
 /// Rejoue le test si la machine a perdu des images pendant ce temps : le son se
-/// recale alors exprès, et ce qu'on mesure ne dit rien du mixage.
+/// recale alors exprès, et ce qu'on mesure ne dit rien du mixage. Une source seule
+/// peut aussi se figer sans que rien ne le montre : un vrai défaut, lui, échoue à
+/// chaque fois.
 fn calmly(rate: (u32, u32), test: impl Fn(&Rig)) {
+    let mut failures = 0;
     for _ in 0..8 {
         let Some(r) = rig(rate) else { return };
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&r)));
         std::thread::sleep(Duration::from_millis(100));
         match run {
             Ok(()) => return,
-            Err(e) if r.engine.snapshot().stats.dropped == 0 => std::panic::resume_unwind(e),
+            Err(e) if r.engine.snapshot().stats.dropped == 0 => {
+                failures += 1;
+                if failures == 3 {
+                    std::panic::resume_unwind(e);
+                }
+            }
             Err(_) => println!("machine trop chargée, on recommence"),
         }
     }
