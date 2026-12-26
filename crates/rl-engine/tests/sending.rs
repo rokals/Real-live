@@ -1,9 +1,12 @@
-//! Sorties NDI, avec le faux runtime de `rl-media`.
+//! Sorties NDI et Blackmagic, avec les faux pilotes de `rl-media`.
 #![cfg(target_os = "linux")]
 use rl_engine::*;
 use std::path::Path;
 use std::process::Command as Process;
 use std::time::{Duration, Instant};
+
+/// Les deux tests changent l'environnement du processus : un seul à la fois.
+static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Largeur, hauteur, cadence (2), rouge, vert, bleu, numéro.
 fn received(dir: &Path, name: &str) -> Option<Vec<u32>> {
@@ -21,16 +24,13 @@ fn until(what: &str, ok: impl Fn() -> bool) {
 
 #[test]
 fn each_output_reaches_the_network_and_switches_live() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some((device, queue)) = rl_gpu::headless_device() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../rl-media/tests/fake-ndi/fake.cpp");
-    let built = Process::new("g++")
-        .args(["-shared", "-fPIC", "-std=c++17", "-w", "-pthread", source, "-o"])
-        .arg(dir.path().join("libndi.so.6"))
-        .status();
-    let Ok(built) = built else { return eprintln!("g++ absent : test ignoré") };
-    assert!(built.success());
-    // SAFETY: seul test de ce programme, le moteur n'est pas encore lancé.
+    if !build(dir.path(), "fake-ndi", "libndi.so.6") {
+        return eprintln!("g++ absent : test ignoré");
+    }
+    // SAFETY: variables lues seulement par ce test, une fois le moteur lancé.
     unsafe {
         std::env::set_var("NDI_RUNTIME_DIR_V6", dir.path());
         std::env::set_var("FAKE_NDI_OUT", dir.path());
@@ -40,14 +40,14 @@ fn each_output_reaches_the_network_and_switches_live() {
     let red = e.add(SourceSpec::Color([255, 0, 0]));
     let green = e.add(SourceSpec::Color([0, 255, 0]));
     e.mix(0, Mix::CutTo(Some(red)));
-    let to = |name: &str, route| Sending { name: name.into(), route };
+    let to = |name: &str, route| Sending { to: Destination::Ndi(name.into()), route };
     e.send(Command::SetSending(vec![to("Un", Route::Program(0)), to("Fixe", Route::Input(green))]));
     let shows = |name: &str, color: [u32; 3]| {
         received(dir.path(), name).is_some_and(|r| r[..4] == [322, 180, 50, 1] && r[4..7] == color)
     };
     until("programme", || shows("Un", [255, 0, 0]));
     until("entrée fixe", || shows("Fixe", [0, 255, 0]));
-    until("récepteurs", || e.snapshot().sending.iter().all(|s| s.viewers == Some(2)));
+    until("récepteurs", || e.snapshot().sending.iter().all(|s| s.state == Ok(Some(2))));
     let first = received(dir.path(), "Un").unwrap()[7];
     std::thread::sleep(Duration::from_millis(500));
     assert!(received(dir.path(), "Un").unwrap()[7] > first + 20, "trop peu d'images envoyées");
@@ -61,4 +61,48 @@ fn each_output_reaches_the_network_and_switches_live() {
     until("arrêt", || !dir.path().join("Fixe").exists());
     drop(e);
     until("tout est fermé", || !dir.path().join("Un").exists());
+}
+
+fn build(dir: &Path, folder: &str, library: &str) -> bool {
+    let source = format!("{}/../rl-media/tests/{folder}/fake.cpp", env!("CARGO_MANIFEST_DIR"));
+    let built = Process::new("g++")
+        .args(["-shared", "-fPIC", "-std=c++17", "-w", "-pthread", &source, "-o"])
+        .arg(dir.join(library))
+        .status();
+    built.is_ok_and(|s| s.success())
+}
+
+#[test]
+fn a_card_gets_the_program_and_says_why_it_cannot() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((device, queue)) = rl_gpu::headless_device() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    if !build(dir.path(), "fake-decklink", "libfake.so") {
+        return eprintln!("g++ absent : test ignoré");
+    }
+    // SAFETY: variables lues seulement par ce test, une fois le moteur lancé.
+    unsafe {
+        std::env::set_var("REAL_LIVE_DECKLINK", dir.path().join("libfake.so"));
+        std::env::set_var("FAKE_DECKLINK_OUT", dir.path().join("carte"));
+    }
+    let cards: Vec<_> =
+        media::destinations().into_iter().filter(|d| *d != Destination::VirtualCamera).collect();
+    // L'autre carte ne fait que de la capture.
+    let card = Destination::DeckLink { id: "beef".into(), name: "Fausse DeckLink (2)".into() };
+    assert!(cards.len() == 1 && cards[0] == card, "{cards:?}");
+    let e = Engine::start(device, queue, VideoFormat::new(1280, 720, 50, 1), |_| {});
+    let red = e.add(SourceSpec::Color([255, 0, 0]));
+    e.mix(0, Mix::CutTo(Some(red)));
+    e.send(Command::SetSending(vec![Sending { to: card.clone(), route: Route::Program(0) }]));
+    // Cette carte n'a pas de 720p : le dire, sans rien casser.
+    until("refus", || e.snapshot().sending.first().is_some_and(|s| s.state.is_err()));
+    e.send(Command::SetFormat(VideoFormat::new(1920, 1080, 50, 1)));
+    // Dernier pixel en bas à droite : U, Y, V du rouge en BT.709.
+    until("rouge", || {
+        let Some(p) = received(dir.path(), "carte") else { return false };
+        p[..3].iter().zip([102, 63, 240]).all(|(a, b)| a.abs_diff(b) <= 2)
+    });
+    until("état", || e.snapshot().sending[0].state == Ok(None));
+    e.send(Command::SetSending(vec![]));
+    until("coupée", || !dir.path().join("carte").exists());
 }

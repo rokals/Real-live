@@ -1,4 +1,4 @@
-//! Sorties : chacune montre ce qu'on lui a donné, sur l'écran de son choix.
+//! Sorties : chacune montre ce qu'on lui a donné, là où on le lui demande.
 //! Leurs fenêtres se redessinent seules, même si l'interface est réduite.
 use crate::i18n::t;
 use crate::icons::{self, Icon};
@@ -8,10 +8,11 @@ use eframe::egui::{
     self, Color32, CursorIcon, Key, Pos2, Rect, RichText, ViewportBuilder, ViewportId, pos2, vec2,
 };
 use eframe::{egui_wgpu::RenderState, wgpu};
-use rl_engine::{Command, Engine, MIXES, Route, Sending, Snapshot, Viewer};
+use rl_engine::{Command, Destination, Engine, MIXES, Route, Sending, Snapshot, Viewer};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 const MAX: usize = 8;
 const REFRESH: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Place {
     /// Fenêtre ordinaire, à déplacer où l'on veut.
     Window,
@@ -27,6 +28,8 @@ pub enum Place {
     Screen(usize),
     /// Source NDI sur le réseau.
     Ndi,
+    /// Carte SDI ou HDMI, ou caméra virtuelle.
+    Device(Destination),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +42,21 @@ pub struct Output {
 }
 
 impl Output {
+    /// Ce qu'en dit le moteur, si elle est allumée.
+    fn state(&self, snap: &Snapshot) -> Option<Result<Option<u32>, String>> {
+        let to = self.destination().filter(|_| self.on)?;
+        snap.sending.iter().find(|s| s.to == to).map(|s| s.state.clone())
+    }
+
+    /// Où l'envoie le moteur ; rien pour les fenêtres, que l'on dessine ici.
+    fn destination(&self) -> Option<Destination> {
+        match &self.place {
+            Place::Ndi => Some(Destination::Ndi(self.network_name())),
+            Place::Device(d) => Some(d.clone()),
+            Place::Window | Place::Screen(_) => None,
+        }
+    }
+
     /// Nom vu par les autres machines, précédé par NDI de celui de la nôtre.
     fn network_name(&self) -> String {
         format!("Real-Live {} {}", t("Sortie", "Output"), self.id)
@@ -68,6 +86,9 @@ pub struct Outputs {
     render_state: RenderState,
     live: HashMap<u32, Arc<Window>>,
     screens: Vec<Screen>,
+    /// Cartes et caméra trouvées, cherchées hors de l'interface.
+    devices: Vec<Destination>,
+    search: Option<Receiver<Vec<Destination>>>,
     checked: Option<Instant>,
     /// Ce que le moteur sait déjà.
     sent: (Vec<Route>, Vec<Sending>),
@@ -82,6 +103,8 @@ impl Outputs {
             render_state,
             live: HashMap::new(),
             screens: Vec::new(),
+            devices: Vec::new(),
+            search: None,
             checked: None,
             sent: Default::default(),
         }
@@ -124,7 +147,7 @@ impl Outputs {
             }
             // Écran débranché : la sortie attend qu'il revienne.
             let lost = matches!(o.place, Place::Screen(s) if s >= self.screens.len());
-            if !o.on || lost || o.place == Place::Ndi {
+            if !o.on || lost || o.destination().is_some() {
                 self.live.remove(&o.id);
                 continue;
             }
@@ -153,7 +176,7 @@ impl Outputs {
             }
             // La place fait partie de l'identité : changer d'écran rouvre une
             // fenêtre neuve, plus sûr que de déplacer un plein écran.
-            let id = ViewportId::from_hash_of(("output", o.id, o.place));
+            let id = ViewportId::from_hash_of(("output", o.id, &o.place));
             ids.push(id);
             let window = window.clone();
             ctx.show_viewport_deferred(id, builder, move |ui, _| window.show(ui, full));
@@ -165,9 +188,10 @@ impl Outputs {
         }
         drop(windows);
         let (network, windows): (Vec<&Output>, Vec<_>) =
-            session.outputs.iter().filter(|o| o.on).partition(|o| o.place == Place::Ndi);
+            session.outputs.iter().filter(|o| o.on).partition(|o| o.destination().is_some());
         let routes = windows.iter().map(|o| o.route).collect();
-        let sending = network.iter().map(|o| Sending { name: o.network_name(), route: o.route }).collect();
+        let sending =
+            network.iter().filter_map(|o| Some(Sending { to: o.destination()?, route: o.route })).collect();
         if (&routes, &sending) != (&self.sent.0, &self.sent.1) {
             engine.send(Command::SetRoutes(Vec::clone(&routes)));
             engine.send(Command::SetSending(Vec::clone(&sending)));
@@ -186,10 +210,27 @@ impl Outputs {
         }
         if ui.add(button).clicked() {
             self.open = !self.open;
+            if self.open {
+                self.search(ui.ctx());
+            }
         }
     }
 
+    fn search(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(rl_engine::media::destinations());
+            ctx.request_repaint();
+        });
+        self.search = Some(rx);
+    }
+
     pub fn panel(&mut self, ctx: &egui::Context, session: &mut Session, snap: &Snapshot) {
+        if let Some(found) = self.search.as_ref().and_then(|s| s.try_recv().ok()) {
+            self.devices = found;
+            self.search = None;
+        }
         let mut open = self.open;
         egui::Window::new(t("Sorties", "Outputs"))
             .open(&mut open)
@@ -237,13 +278,15 @@ impl Outputs {
                     egui::ComboBox::from_id_salt("place")
                         .width(190.0)
                         .truncate()
-                        .selected_text(self.place_name(o.place))
+                        .selected_text(self.place_name(&o.place))
                         .show_ui(ui, |ui| {
                             for p in std::iter::once(Place::Window)
                                 .chain((0..self.screens.len()).map(Place::Screen))
                                 .chain([Place::Ndi])
+                                .chain(self.devices.iter().cloned().map(Place::Device))
                             {
-                                ui.selectable_value(&mut o.place, p, self.place_name(p));
+                                let name = self.place_name(&p);
+                                ui.selectable_value(&mut o.place, p, name);
                             }
                         });
                     // Une sortie allumée ne se retire pas par mégarde.
@@ -254,15 +297,15 @@ impl Outputs {
                         removed = Some(n);
                     }
                 });
-                match o.place {
-                    Place::Screen(s) if s >= self.screens.len() => {
+                match &o.place {
+                    Place::Screen(s) if *s >= self.screens.len() => {
                         let text = t(
                             "Écran débranché : la sortie attend son retour.",
                             "Screen unplugged: waiting for it.",
                         );
                         ui.colored_label(theme::WARN, text);
                     }
-                    Place::Screen(s) if self.screens[s].ours => {
+                    Place::Screen(s) if self.screens[*s].ours => {
                         let text = t(
                             "C'est l'écran de l'interface : elle sera recouverte. Échap pour revenir.",
                             "This is the interface's screen: it will be covered. Escape to come back.",
@@ -270,6 +313,17 @@ impl Outputs {
                         ui.colored_label(theme::WARN, text);
                     }
                     Place::Ndi => ndi_state(ui, o, snap),
+                    Place::Device(d) => {
+                        if let Some(Err(e)) = o.state(snap) {
+                            ui.colored_label(theme::WARN, e);
+                        } else if *d == Destination::VirtualCamera {
+                            let text = t(
+                                "Dans Teams, Zoom ou un navigateur, choisis « OBS Virtual Camera ».",
+                                "In Teams, Zoom or a browser, pick “OBS Virtual Camera”.",
+                            );
+                            ui.colored_label(theme::MUTED, text);
+                        }
+                    }
                     _ => {}
                 }
             });
@@ -286,7 +340,10 @@ impl Outputs {
             }
             ui.colored_label(
                 theme::MUTED,
-                t("Le changement de source est immédiat.", "Source changes are immediate."),
+                t(
+                    "Une carte ne convertit rien : elle doit connaître le format du projet.",
+                    "A card converts nothing: it must support the project format.",
+                ),
             );
         });
     }
@@ -305,11 +362,13 @@ impl Outputs {
         });
     }
 
-    fn place_name(&self, place: Place) -> String {
+    fn place_name(&self, place: &Place) -> String {
         match place {
             Place::Window => t("Fenêtre", "Window").into(),
             Place::Ndi => "NDI®".into(),
-            Place::Screen(s) => match self.screens.get(s) {
+            Place::Device(Destination::DeckLink { name, .. } | Destination::Aja { name, .. }) => name.clone(),
+            Place::Device(_) => t("Caméra virtuelle", "Virtual camera").into(),
+            Place::Screen(s) => match self.screens.get(*s) {
                 Some(screen) => screen.label.clone(),
                 None => format!("{} {}", t("Écran", "Screen"), s + 1),
             },
@@ -326,20 +385,13 @@ fn ndi_state(ui: &mut egui::Ui, o: &Output, snap: &Snapshot) {
                 t("NDI n'est pas installé. Installe NDI Tools :", "NDI is not installed. Get NDI Tools:");
             ui.colored_label(theme::WARN, text);
         } else {
-            let status = snap.sending.iter().find(|s| s.name == o.network_name());
-            match status.filter(|_| o.on).map(|s| s.viewers) {
-                Some(None) => {
-                    let text = t(
-                        "NDI refuse cette sortie : nom déjà pris ?",
-                        "NDI refuses this output: name taken?",
-                    );
-                    ui.colored_label(theme::WARN, text);
-                }
-                Some(Some(n)) => {
+            match o.state(snap) {
+                Some(Err(e)) => _ = ui.colored_label(theme::WARN, e),
+                Some(Ok(Some(n))) => {
                     let text = format!("« {} » · {n} {}", o.network_name(), t("récepteur(s)", "receiver(s)"));
                     ui.colored_label(theme::MUTED, text);
                 }
-                None => _ = ui.colored_label(theme::MUTED, format!("« {} »", o.network_name())),
+                _ => _ = ui.colored_label(theme::MUTED, format!("« {} »", o.network_name())),
             }
         }
         ui.hyperlink_to("ndi.video", "https://ndi.video");

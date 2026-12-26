@@ -1,5 +1,6 @@
-// Pont minimal entre le SDK AJA et Rust : lister les entrées, ouvrir, lire, fermer.
-// La suite d'appels suit l'exemple « ntv2capture » d'AJA (licence MIT).
+// Pont minimal entre le SDK AJA et Rust : lister, ouvrir, lire ou écrire, fermer.
+// Les suites d'appels suivent les exemples « ntv2capture » et « ntv2player »
+// d'AJA (licence MIT).
 #include "ntv2card.h"
 #include "ntv2devicescanner.h"
 #include "ntv2signalrouter.h"
@@ -24,6 +25,8 @@ struct Capture {
     bool multi = false;
     bool owned = false;
     bool running = false;
+    bool output = false;
+    int queued = 0;
 };
 
 std::string serial(CNTV2Card& card) {
@@ -38,7 +41,8 @@ void fail(char* error, int size, const char* text) { snprintf(error, size, "%s",
 void shut(Capture* c) {
     if (c->running) c->card.AutoCirculateStop(c->channel);
     if (NTV2_IS_VALID_CHANNEL(c->channel)) {
-        c->card.UnsubscribeInputVerticalEvent(c->channel);
+        if (c->output) c->card.UnsubscribeOutputVerticalEvent(c->channel);
+        else c->card.UnsubscribeInputVerticalEvent(c->channel);
         // En partage, les autres logiciels se servent peut-être encore du reste.
         if (c->multi) c->card.DisableChannel(c->channel);
     }
@@ -47,6 +51,33 @@ void shut(Capture* c) {
         c->card.ReleaseStreamForApplication(kSignature, int32_t(AJAProcess::GetPid()));
     }
     delete c;
+}
+
+// Retrouve la carte ; rend le problème, ou nul.
+const char* find(Capture* c, const std::string& wanted) {
+    bool here = false;
+    for (ULWord n = 0; !here && CNTV2DeviceScanner::GetDeviceAtIndex(n, c->card); n++)
+        here = serial(c->card) == wanted;
+    if (!here) return "carte introuvable";
+    return c->card.IsDeviceReady(false) ? nullptr : "carte pas encore prête";
+}
+
+// Prend la carte, ou la partage si elle sait faire plusieurs choses à la fois.
+bool reserve(Capture* c) {
+    CNTV2Card& card(c->card);
+    c->multi = card.features().CanDoMultiFormat();
+    ULWord owner = 0;
+    int32_t pid = 0;
+    card.GetStreamingApplication(owner, pid);
+    const bool ours = owner == kSignature && pid == int32_t(AJAProcess::GetPid());
+    if (!ours) {
+        card.GetTaskMode(c->saved);
+        c->owned = card.AcquireStreamForApplication(kSignature, int32_t(AJAProcess::GetPid()));
+        if (!c->owned && !c->multi) return false;
+        if (c->owned) card.SetTaskMode(NTV2_OEM_TASKS);
+    }
+    if (c->multi) card.SetMultiFormatMode(true);
+    return true;
 }
 
 }  // namespace
@@ -79,30 +110,13 @@ Capture* rl_aja_open(const char* id, int* silent, char* error, int size) {
     const std::string wanted(id, slash - id);
     Capture* c = new Capture;
     c->source = NTV2InputSource(atoi(slash + 1));
-    bool here = false;
-    for (ULWord n = 0; !here && CNTV2DeviceScanner::GetDeviceAtIndex(n, c->card); n++)
-        here = serial(c->card) == wanted;
-    if (!here) return fail(error, size, "carte introuvable"), shut(c), nullptr;
-    if (!c->card.IsDeviceReady(false)) return fail(error, size, "carte pas encore prête"), shut(c), nullptr;
+    if (const char* problem = find(c, wanted)) return fail(error, size, problem), shut(c), nullptr;
     if (!c->card.features().CanDoInputSource(c->source))
         return fail(error, size, "entrée absente de cette carte"), shut(c), nullptr;
 
     CNTV2Card& card(c->card);
     c->channel = NTV2InputSourceToChannel(c->source);
-    // Plusieurs entrées d'une même carte à la fois : c'est le mode partagé.
-    c->multi = card.features().CanDoMultiFormat();
-    ULWord owner = 0;
-    int32_t pid = 0;
-    card.GetStreamingApplication(owner, pid);
-    const bool ours = owner == kSignature && pid == int32_t(AJAProcess::GetPid());
-    if (!ours) {
-        card.GetTaskMode(c->saved);
-        c->owned = card.AcquireStreamForApplication(kSignature, int32_t(AJAProcess::GetPid()));
-        if (!c->owned && !c->multi)
-            return fail(error, size, "carte occupée par un autre logiciel"), shut(c), nullptr;
-        if (c->owned) card.SetTaskMode(NTV2_OEM_TASKS);
-    }
-    if (c->multi) card.SetMultiFormatMode(true);
+    if (!reserve(c)) return fail(error, size, "carte occupée par un autre logiciel"), shut(c), nullptr;
 
     card.EnableChannel(c->channel);
     card.EnableInputInterrupt(c->channel);
@@ -184,5 +198,108 @@ int rl_aja_read(Capture* c, unsigned char* to, int size) {
 }
 
 void rl_aja_close(Capture* c) { shut(c); }
+
+void rl_aja_outputs(rl_aja_found found, void* context) {
+    CNTV2Card card;
+    for (ULWord n = 0; CNTV2DeviceScanner::GetDeviceAtIndex(n, card); n++) {
+        if (!card.IsDeviceReady(false) || !card.features().CanDoPlayback()) continue;
+        for (int i = 0; i < int(NTV2_NUM_OUTPUTDESTINATIONS); i++) {
+            const NTV2OutputDestination d = NTV2OutputDestination(i);
+            if (!card.features().CanDoOutputDestination(d)) continue;
+            if (!NTV2_OUTPUT_DEST_IS_SDI(d) && !NTV2_OUTPUT_DEST_IS_HDMI(d)) continue;
+            const std::string id(serial(card) + "/" + std::to_string(int(d)));
+            const std::string name("AJA " + card.GetModelName() + " · " + NTV2OutputDestinationToString(d, true));
+            found(context, id.c_str(), name.c_str());
+        }
+    }
+}
+
+// Ouvre une sortie dans ce format exact, sans aucune conversion.
+Capture* rl_aja_play(const char* id, int width, int height, int num, int den, char* error, int size) {
+    const char* slash = strrchr(id, '/');
+    if (!slash) return fail(error, size, "identifiant invalide"), nullptr;
+    const NTV2OutputDestination to = NTV2OutputDestination(atoi(slash + 1));
+    Capture* c = new Capture;
+    c->output = true;
+    if (const char* problem = find(c, std::string(id, slash - id)))
+        return fail(error, size, problem), shut(c), nullptr;
+    CNTV2Card& card(c->card);
+    if (!card.features().CanDoOutputDestination(to))
+        return fail(error, size, "sortie absente de cette carte"), shut(c), nullptr;
+
+    c->format = NTV2_FORMAT_UNKNOWN;
+    for (int i = 1; i < int(NTV2_NUM_FRAMERATES); i++) {
+        ULWord n = 0, d = 0;
+        const NTV2FrameRate rate = NTV2FrameRate(i);
+        // Compare num/den à n/d sans division.
+        if (GetFramesPerSecond(rate, n, d) && int64_t(n) * den == int64_t(num) * d)
+            c->format = GetFirstMatchingVideoFormat(rate, UWord(height), UWord(width), false, false, false);
+    }
+    if (c->format == NTV2_FORMAT_UNKNOWN || NTV2_IS_4K_VIDEO_FORMAT(c->format)
+        || NTV2_IS_QUAD_QUAD_FORMAT(c->format) || !card.features().CanDoVideoFormat(c->format)) {
+        snprintf(error, size, "la carte ne sait pas sortir du %dx%d à %.2f i/s", width, height, double(num) / den);
+        return shut(c), nullptr;
+    }
+    const bool sdi = NTV2_OUTPUT_DEST_IS_SDI(to);
+    const NTV2Channel wanted = NTV2OutputDestinationToChannel(to);
+    if (!reserve(c)) return fail(error, size, "carte occupée par un autre logiciel"), shut(c), nullptr;
+
+    // Le HDMI accepte n'importe quelle mémoire d'image : on part de la dernière,
+    // que les entrées et sorties SDI n'utilisent pas.
+    const int stores = int(card.features().GetNumFrameStores());
+    for (int i = sdi ? int(wanted) : stores - 1; i >= 0 && i < stores; i--) {
+        AUTOCIRCULATE_STATUS status;
+        const NTV2Channel channel = NTV2Channel(i);
+        if (card.AutoCirculateGetStatus(channel, status) && status.IsStopped()) c->channel = channel;
+        if (sdi || NTV2_IS_VALID_CHANNEL(c->channel)) break;
+    }
+    if (!NTV2_IS_VALID_CHANNEL(c->channel))
+        return fail(error, size, "ce connecteur est déjà utilisé"), shut(c), nullptr;
+
+    card.EnableChannel(c->channel);
+    card.SetVANCMode(NTV2_VANCMODE_OFF, c->channel);
+    card.SetVideoFormat(c->format, false, false, c->channel);
+    card.SetFrameBufferFormat(c->channel, kPixels);
+    card.SubscribeOutputVerticalEvent(c->channel);
+    if (!c->multi) card.SetReference(NTV2_REFERENCE_FREERUN);
+    c->layout = NTV2FormatDescriptor(c->format, kPixels);
+
+    const NTV2OutputXptID from(GetFrameStoreOutputXptFromChannel(c->channel, false, false));
+    if (sdi && card.features().HasBiDirectionalSDI()) card.SetSDITransmitEnable(wanted, true);
+    const NTV2InputXptID connector(sdi ? GetSDIOutputInputXpt(wanted, false) : GetOutputDestInputXpt(to));
+    if (!card.Connect(connector, from))
+        return fail(error, size, "liaison interne refusée par la carte"), shut(c), nullptr;
+    const NTV2Standard standard(GetNTV2StandardFromVideoFormat(c->format));
+    if (sdi) {
+        card.SetSDIOutputStandard(wanted, standard);
+    } else {
+        card.SetHDMIOutVideoStandard(standard);
+        card.SetHDMIOutVideoFPS(GetNTV2FrameRateFromVideoFormat(c->format));
+    }
+    card.AutoCirculateStop(c->channel);
+    card.WaitForOutputVerticalInterrupt(c->channel, 2);
+    // Peu d'images dans la carte : chacune ajoute du retard.
+    if (!card.AutoCirculateInitForOutput(c->channel, 4))
+        return fail(error, size, "la sortie n'a pas démarré"), shut(c), nullptr;
+    return c;
+}
+
+// 1 : image prise. 0 : sautée, la carte est pleine. -1 : la carte ne répond plus.
+int rl_aja_write(Capture* c, const unsigned char* from, int size) {
+    AUTOCIRCULATE_STATUS status;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (!c->card.AutoCirculateGetStatus(c->channel, status)) return -1;
+        if (status.CanAcceptMoreOutputFrames()) {
+            AUTOCIRCULATE_TRANSFER transfer;
+            transfer.SetVideoBuffer(reinterpret_cast<ULWord*>(const_cast<unsigned char*>(from)), ULWord(size));
+            if (!c->card.AutoCirculateTransfer(c->channel, transfer)) return -1;
+            // Une image d'avance avant de partir, sinon la première manque.
+            if (++c->queued == 2) c->running = c->card.AutoCirculateStart(c->channel);
+            return 1;
+        }
+        c->card.WaitForOutputVerticalInterrupt(c->channel);
+    }
+    return 0;
+}
 
 }  // extern "C"

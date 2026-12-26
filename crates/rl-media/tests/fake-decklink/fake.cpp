@@ -10,6 +10,8 @@
 #include <cstring>
 #include <thread>
 #include <vector>
+#include <cstdio>
+#include <string>
 
 static bool same(REFIID a, REFIID b) { return memcmp(&a, &b, sizeof(a)) == 0; }
 
@@ -76,6 +78,92 @@ struct Picture : IDeckLinkVideoInputFrame {
     HRESULT GetHardwareReferenceTimestamp(BMDTimeScale, BMDTimeValue*, BMDTimeValue*) override { return S_OK; }
 };
 
+// Image de sortie, avec du remplissage en fin de ligne comme une vraie carte.
+struct Canvas : IDeckLinkMutableVideoFrame {
+    REFCOUNTED NO_QUERY
+    static const long row = 1920 * 2 + 128;
+    std::vector<unsigned char> data = std::vector<unsigned char>(row * 1080);
+    long GetWidth() override { return 1920; }
+    long GetHeight() override { return 1080; }
+    long GetRowBytes() override { return row; }
+    BMDPixelFormat GetPixelFormat() override { return bmdFormat8BitYUV; }
+    BMDFrameFlags GetFlags() override { return bmdFrameFlagDefault; }
+    HRESULT GetBytes(void** b) override { *b = data.data(); return S_OK; }
+    HRESULT GetTimecode(BMDTimecodeFormat, IDeckLinkTimecode**) override { return S_FALSE; }
+    HRESULT GetAncillaryData(IDeckLinkVideoFrameAncillary**) override { return S_FALSE; }
+    HRESULT SetFlags(BMDFrameFlags) override { return S_OK; }
+    HRESULT SetTimecode(BMDTimecodeFormat, IDeckLinkTimecode*) override { return S_OK; }
+    HRESULT SetTimecodeFromComponents(BMDTimecodeFormat, uint8_t, uint8_t, uint8_t, uint8_t, BMDTimecodeFlags) override { return S_OK; }
+    HRESULT SetAncillaryData(IDeckLinkVideoFrameAncillary*) override { return S_OK; }
+    HRESULT SetTimecodeUserBits(BMDTimecodeFormat, BMDTimecodeUserBits) override { return S_OK; }
+};
+
+// Sortie : la dernière image est résumée dans le fichier FAKE_DECKLINK_OUT,
+// qui disparaît quand la sortie est coupée. Une seule à la fois, comme en vrai.
+static std::atomic<bool> busy{false};
+struct Playout : IDeckLinkOutput {
+    REFCOUNTED NO_QUERY
+    IDeckLink* owner;
+    bool enabled = false;
+    int shown = 0;
+    explicit Playout(IDeckLink* o) : owner(o) { owner->AddRef(); }
+    ~Playout() override { DisableVideoOutput(); owner->Release(); }
+    HRESULT DoesSupportVideoMode(BMDVideoConnection c, BMDDisplayMode m, BMDPixelFormat f, BMDVideoOutputConversionMode v,
+                                 BMDSupportedVideoModeFlags, BMDDisplayMode*, bool* s) override {
+        *s = c == bmdVideoConnectionUnspecified && m == bmdModeHD1080p50 && f == bmdFormat8BitYUV && v == bmdNoVideoOutputConversion;
+        return S_OK;
+    }
+    HRESULT GetDisplayMode(BMDDisplayMode m, IDeckLinkDisplayMode** o) override { *o = new Mode(m); return S_OK; }
+    HRESULT GetDisplayModeIterator(IDeckLinkDisplayModeIterator** o) override { *o = new Modes; return S_OK; }
+    HRESULT SetScreenPreviewCallback(IDeckLinkScreenPreviewCallback*) override { return S_OK; }
+    HRESULT EnableVideoOutput(BMDDisplayMode m, BMDVideoOutputFlags f) override {
+        if (m != bmdModeHD1080p50 || f != bmdVideoOutputFlagDefault) return E_INVALIDARG;
+        if (busy.exchange(true)) return E_ACCESSDENIED;
+        enabled = true; return S_OK;
+    }
+    HRESULT DisableVideoOutput() override {
+        if (enabled) { enabled = false; busy = false; remove(getenv("FAKE_DECKLINK_OUT")); }
+        return S_OK;
+    }
+    HRESULT SetVideoOutputFrameMemoryAllocator(IDeckLinkMemoryAllocator*) override { return S_OK; }
+    HRESULT CreateVideoFrame(int32_t w, int32_t h, int32_t r, BMDPixelFormat f, BMDFrameFlags, IDeckLinkMutableVideoFrame** o) override {
+        if (w != 1920 || h != 1080 || r != 3840 || f != bmdFormat8BitYUV) return E_INVALIDARG;
+        *o = new Canvas; return S_OK;
+    }
+    HRESULT CreateAncillaryData(BMDPixelFormat, IDeckLinkVideoFrameAncillary**) override { return E_NOTIMPL; }
+    HRESULT DisplayVideoFrameSync(IDeckLinkVideoFrame* f) override {
+        if (!enabled) return E_FAIL;
+        void* b; f->GetBytes(&b);
+        const unsigned char* p = (unsigned char*)b + f->GetRowBytes() * 1079 + 1918 * 2;
+        const std::string path = getenv("FAKE_DECKLINK_OUT"), temporary = path + ".tmp";
+        FILE* o = fopen(temporary.c_str(), "w");
+        fprintf(o, "%d %d %d %d", p[0], p[1], p[2], ++shown);
+        fclose(o);
+        rename(temporary.c_str(), path.c_str());
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return S_OK;
+    }
+    HRESULT ScheduleVideoFrame(IDeckLinkVideoFrame*, BMDTimeValue, BMDTimeValue, BMDTimeScale) override { return E_NOTIMPL; }
+    HRESULT SetScheduledFrameCompletionCallback(IDeckLinkVideoOutputCallback*) override { return E_NOTIMPL; }
+    HRESULT GetBufferedVideoFrameCount(uint32_t*) override { return E_NOTIMPL; }
+    HRESULT EnableAudioOutput(BMDAudioSampleRate, BMDAudioSampleType, uint32_t, BMDAudioOutputStreamType) override { return E_NOTIMPL; }
+    HRESULT DisableAudioOutput() override { return E_NOTIMPL; }
+    HRESULT WriteAudioSamplesSync(void*, uint32_t, uint32_t*) override { return E_NOTIMPL; }
+    HRESULT BeginAudioPreroll() override { return E_NOTIMPL; }
+    HRESULT EndAudioPreroll() override { return E_NOTIMPL; }
+    HRESULT ScheduleAudioSamples(void*, uint32_t, BMDTimeValue, BMDTimeScale, uint32_t*) override { return E_NOTIMPL; }
+    HRESULT GetBufferedAudioSampleFrameCount(uint32_t*) override { return E_NOTIMPL; }
+    HRESULT FlushBufferedAudioSamples() override { return E_NOTIMPL; }
+    HRESULT SetAudioCallback(IDeckLinkAudioOutputCallback*) override { return E_NOTIMPL; }
+    HRESULT StartScheduledPlayback(BMDTimeValue, BMDTimeScale, double) override { return E_NOTIMPL; }
+    HRESULT StopScheduledPlayback(BMDTimeValue, BMDTimeValue*, BMDTimeScale) override { return E_NOTIMPL; }
+    HRESULT IsScheduledPlaybackRunning(bool*) override { return E_NOTIMPL; }
+    HRESULT GetScheduledStreamTime(BMDTimeScale, BMDTimeValue*, double*) override { return E_NOTIMPL; }
+    HRESULT GetReferenceStatus(BMDReferenceStatus*) override { return E_NOTIMPL; }
+    HRESULT GetHardwareReferenceClock(BMDTimeScale, BMDTimeValue*, BMDTimeValue*, BMDTimeValue*) override { return E_NOTIMPL; }
+    HRESULT GetFrameCompletionReferenceTimestamp(IDeckLinkVideoFrame*, BMDTimeScale, BMDTimeValue*) override { return E_NOTIMPL; }
+};
+
 struct Card : IDeckLink, IDeckLinkInput, IDeckLinkProfileAttributes {
     REFCOUNTED
     bool capture;
@@ -88,19 +176,20 @@ struct Card : IDeckLink, IDeckLinkInput, IDeckLinkProfileAttributes {
 
     HRESULT QueryInterface(REFIID id, LPVOID* out) override {
         if (same(id, IID_IDeckLinkInput) && capture) *out = static_cast<IDeckLinkInput*>(this);
+        else if (same(id, IID_IDeckLinkOutput) && !capture) { *out = static_cast<IDeckLinkOutput*>(new Playout(static_cast<IDeckLink*>(this))); return S_OK; }
         else if (same(id, IID_IDeckLinkProfileAttributes)) *out = static_cast<IDeckLinkProfileAttributes*>(this);
         else { *out = nullptr; return E_NOINTERFACE; }
         AddRef();
         return S_OK;
     }
     HRESULT GetModelName(const char** n) override { *n = strdup("Fausse carte"); return S_OK; }
-    HRESULT GetDisplayName(const char** n) override { *n = strdup("Fausse DeckLink (1)"); return S_OK; }
+    HRESULT GetDisplayName(const char** n) override { *n = strdup(capture ? "Fausse DeckLink (1)" : "Fausse DeckLink (2)"); return S_OK; }
 
     HRESULT GetFlag(BMDDeckLinkAttributeID id, bool* v) override {
         *v = id == BMDDeckLinkSupportsInputFormatDetection; return S_OK;
     }
     HRESULT GetInt(BMDDeckLinkAttributeID id, int64_t* v) override {
-        if (id == BMDDeckLinkPersistentID) { *v = 0xCAFE; return S_OK; }
+        if (id == BMDDeckLinkPersistentID) { *v = capture ? 0xCAFE : 0xBEEF; return S_OK; }
         if (id == BMDDeckLinkVideoIOSupport) { *v = capture ? bmdDeviceSupportsCapture : bmdDeviceSupportsPlayback; return S_OK; }
         return E_FAIL;
     }

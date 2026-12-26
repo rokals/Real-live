@@ -1,5 +1,13 @@
 # Journal des versions
 
+## 0.4.2
+
+Sorties cartes et caméra virtuelle.
+
+- Sorties SDI et HDMI des cartes Blackmagic et AJA, avec le pilote du fabricant
+- Caméra virtuelle pour Teams, Zoom ou un navigateur : demande OBS Studio installé (v4l2loopback sous Linux)
+- Une sortie en panne se rouvre toute seule et dit ce qui ne va pas
+
 ## 0.4.1
 
 Sorties NDI®.

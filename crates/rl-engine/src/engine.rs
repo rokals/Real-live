@@ -38,7 +38,8 @@ pub enum Command {
     SetDual(bool),
     /// Ce que montrent les sorties : le moteur prépare les images nécessaires.
     SetRoutes(Vec<Route>),
-    /// Sorties NDI. Celles qui gardent leur nom ne sont pas interrompues.
+    /// Sorties réseau, cartes et caméra. Celles dont la destination ne change pas
+    /// ne sont pas interrompues.
     SetSending(Vec<Sending>),
     /// Vignettes plus grandes et plus fluides, pour un multiview.
     Monitoring(bool),
@@ -358,7 +359,7 @@ impl Worker {
             Command::SetSending(list) => {
                 let mut old = std::mem::take(&mut self.sending);
                 for config in list {
-                    let same = old.iter().position(|o| o.config.name == config.name);
+                    let same = old.iter().position(|o| o.config.to == config.to);
                     self.sending.push(match same {
                         Some(n) => {
                             let mut o = old.swap_remove(n);

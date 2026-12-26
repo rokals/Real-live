@@ -1,4 +1,4 @@
-//! Entrées des cartes AJA (KONA, Io, Corvid, T-TAP Pro…). Le pilote AJA doit
+//! Entrées et sorties des cartes AJA (KONA, Io, Corvid, T-TAP Pro…). Le pilote AJA doit
 //! être installé sur la machine ; sans lui, la liste est vide.
 
 /// Une entrée physique d'une carte.
@@ -56,11 +56,35 @@ mod native {
         fn rl_aja_info(capture: *mut c_void, out: *mut Info);
         fn rl_aja_read(capture: *mut c_void, to: *mut u8, size: c_int) -> c_int;
         fn rl_aja_close(capture: *mut c_void);
+        fn rl_aja_outputs(
+            found: extern "C" fn(*mut c_void, *const c_char, *const c_char),
+            context: *mut c_void,
+        );
+        fn rl_aja_play(
+            id: *const c_char,
+            width: c_int,
+            height: c_int,
+            num: c_int,
+            den: c_int,
+            error: *mut c_char,
+            size: c_int,
+        ) -> *mut c_void;
+        fn rl_aja_write(playback: *mut c_void, from: *const u8, size: c_int) -> c_int;
     }
 
     pub const SUPPORTED: bool = true;
 
     pub fn ports() -> Vec<Port> {
+        list(rl_aja_list)
+    }
+
+    pub fn outputs() -> Vec<Port> {
+        list(rl_aja_outputs)
+    }
+
+    type Found = extern "C" fn(*mut c_void, *const c_char, *const c_char);
+
+    fn list(search: unsafe extern "C" fn(Found, *mut c_void)) -> Vec<Port> {
         extern "C" fn found(context: *mut c_void, id: *const c_char, name: *const c_char) {
             // SAFETY: `context` est la liste ci-dessous, les textes sont valides pendant l'appel.
             unsafe {
@@ -71,7 +95,7 @@ mod native {
         }
         let mut list: Vec<Port> = Vec::new();
         // SAFETY: la liste vit pendant tout l'appel.
-        unsafe { rl_aja_list(found, &raw mut list as *mut c_void) };
+        unsafe { search(found, &raw mut list as *mut c_void) };
         list
     }
 
@@ -116,6 +140,52 @@ mod native {
         }
     }
 
+    /// Sortie d'une carte, ouverte dans un format précis.
+    pub struct Playback(*mut c_void);
+
+    impl Playback {
+        pub fn open(id: &str, (width, height): (u32, u32), (num, den): (u32, u32)) -> Result<Self, String> {
+            let id = CString::new(id).map_err(|e| e.to_string())?;
+            let mut error = [0 as c_char; 256];
+            // SAFETY: tampon valide et borné, toujours terminé par un zéro.
+            unsafe {
+                let c = rl_aja_play(
+                    id.as_ptr(),
+                    width as c_int,
+                    height as c_int,
+                    num as c_int,
+                    den as c_int,
+                    error.as_mut_ptr(),
+                    error.len() as c_int,
+                );
+                if c.is_null() {
+                    return Err(CStr::from_ptr(error.as_ptr()).to_string_lossy().into_owned());
+                }
+                Ok(Self(c))
+            }
+        }
+
+        pub fn info(&self) -> Info {
+            let mut info = Info::default();
+            // SAFETY: sortie ouverte.
+            unsafe { rl_aja_info(self.0, &mut info) };
+            info
+        }
+
+        /// Attend qu'une place se libère dans la carte. Faux si elle ne répond plus.
+        pub fn write(&mut self, from: &[u8]) -> bool {
+            // SAFETY: le tampon et sa taille vont ensemble.
+            unsafe { rl_aja_write(self.0, from.as_ptr(), from.len() as c_int) >= 0 }
+        }
+    }
+
+    impl Drop for Playback {
+        fn drop(&mut self) {
+            // SAFETY: fermée une seule fois.
+            unsafe { rl_aja_close(self.0) };
+        }
+    }
+
     impl Drop for Capture {
         fn drop(&mut self) {
             // SAFETY: fermée une seule fois.
@@ -132,6 +202,26 @@ mod native {
 
     pub fn ports() -> Vec<Port> {
         Vec::new()
+    }
+
+    pub fn outputs() -> Vec<Port> {
+        Vec::new()
+    }
+
+    pub struct Playback(());
+
+    impl Playback {
+        pub fn open(_: &str, _: (u32, u32), _: (u32, u32)) -> Result<Self, String> {
+            Err("version construite sans AJA".into())
+        }
+
+        pub fn info(&self) -> Info {
+            Info::default()
+        }
+
+        pub fn write(&mut self, _: &[u8]) -> bool {
+            false
+        }
     }
 
     pub struct Capture(());
@@ -151,7 +241,7 @@ mod native {
     }
 }
 
-pub use native::{Capture, SUPPORTED, ports};
+pub use native::{Capture, Playback, SUPPORTED, outputs, ports};
 
 #[cfg(test)]
 mod tests {
@@ -160,6 +250,8 @@ mod tests {
     /// Sans carte ni pilote, tout doit répondre proprement.
     #[test]
     fn no_card_is_not_an_error() {
+        assert!(outputs().is_empty());
+        assert!(Playback::open("absente/2", (1920, 1080), (50, 1)).is_err());
         eprintln!("AJA inclus : {SUPPORTED}, entrées : {:?}", ports());
         assert!(matches!(Capture::open("absente/1"), Err(OpenError::Failed(_))));
         assert!(matches!(Capture::open("nimporte"), Err(OpenError::Failed(_))));

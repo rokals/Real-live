@@ -6,6 +6,7 @@
 //! que les pilotes plus récents continuent d'accepter.
 use crate::capture::{CaptureDevice, CaptureMode, CaptureSpec, Driver};
 use crate::live::{Intake, Sink};
+use crate::output::{self, Destination, Output, Packer, Shot as Picture, copy_rows};
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::frame;
 use std::ffi::{c_long, c_ulong, c_void};
@@ -43,6 +44,7 @@ const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> Guid {
 }
 
 const IID_INPUT: Guid = guid(0xC21CDB6E, 0xF414, 0x46E4, [0xA6, 0x36, 0x80, 0xA5, 0x66, 0xE0, 0xED, 0x37]);
+const IID_OUTPUT: Guid = guid(0xBE2D9020, 0x461E, 0x442F, [0x84, 0xB7, 0xE9, 0x49, 0xCB, 0x95, 0x3B, 0x9D]);
 const IID_ATTRIBUTES: Guid =
     guid(0x17D4BF8E, 0x4911, 0x473A, [0x80, 0xA0, 0x73, 0x1C, 0xF6, 0xFF, 0x34, 0x5B]);
 
@@ -141,6 +143,21 @@ struct Frame {
     pixel_format: unsafe extern "system" fn(Raw) -> u32,
     flags: unsafe extern "system" fn(Raw) -> u32,
     bytes: unsafe extern "system" fn(Raw, *mut Raw) -> Hr,
+}
+
+#[repr(C)]
+struct Playout {
+    base: Unknown,
+    supports: unsafe extern "system" fn(Raw, u32, u32, u32, u32, u32, *mut u32, *mut Flag) -> Hr,
+    mode: unsafe extern "system" fn(Raw, u32, *mut Raw) -> Hr,
+    modes: ListModes,
+    preview: unsafe extern "system" fn(Raw, Raw) -> Hr,
+    enable: unsafe extern "system" fn(Raw, u32, u32) -> Hr,
+    disable: unsafe extern "system" fn(Raw) -> Hr,
+    allocator: unsafe extern "system" fn(Raw, Raw) -> Hr,
+    create: unsafe extern "system" fn(Raw, i32, i32, i32, u32, u32, *mut Raw) -> Hr,
+    ancillary: unsafe extern "system" fn(Raw, u32, *mut Raw) -> Hr,
+    display: unsafe extern "system" fn(Raw, Raw) -> Hr,
 }
 
 /// Objet du pilote ; rend sa référence en sortant de portée.
@@ -288,11 +305,13 @@ mod system {
 
 struct Card {
     device: CaptureDevice,
-    input: Com<Input>,
+    card: Com<DeckLink>,
     detection: bool,
+    /// Sait recevoir (1) et émettre (2).
+    abilities: i64,
 }
 
-fn cards() -> Vec<Card> {
+fn all_cards() -> Vec<Card> {
     let mut cards: Vec<Card> = Vec::new();
     let Some(iterator) = system::iterator() else { return cards };
     loop {
@@ -305,7 +324,6 @@ fn cards() -> Vec<Card> {
             Com::<DeckLink>::own(raw)
         };
         let Some(card) = next else { return cards };
-        let Some(input) = card.cast::<Input>(&IID_INPUT) else { continue };
         let attributes = card.cast::<Attributes>(&IID_ATTRIBUTES);
         let int = |id| {
             let a = attributes.as_ref()?;
@@ -313,10 +331,6 @@ fn cards() -> Vec<Card> {
             // SAFETY: objet et destination valides.
             (unsafe { (a.int)(a.raw, id, &mut v) } >= 0).then_some(v)
         };
-        // Une carte de sortie seule n'a rien à nous donner.
-        if int(IO_SUPPORT).is_some_and(|v| v & 1 == 0) {
-            continue;
-        }
         let mut detection: Flag = 0;
         let mut text = std::ptr::null_mut();
         // SAFETY: mêmes garanties ; chaque chaîne rendue est libérée par `take`.
@@ -340,10 +354,32 @@ fn cards() -> Vec<Card> {
         };
         cards.push(Card {
             device: CaptureDevice { driver: Driver::DeckLink, id, name },
-            input,
+            abilities: int(IO_SUPPORT).unwrap_or(3),
             detection: detection != 0,
+            card,
         });
     }
+}
+
+/// Une entrée utilisable.
+struct Source {
+    device: CaptureDevice,
+    input: Com<Input>,
+    detection: bool,
+}
+
+fn cards() -> Vec<Source> {
+    let usable = all_cards().into_iter().filter(|c| c.abilities & 1 != 0);
+    let source = |c: Card| {
+        let input = c.card.cast::<Input>(&IID_INPUT)?;
+        Some(Source { device: c.device, input, detection: c.detection })
+    };
+    usable.filter_map(source).collect()
+}
+
+pub(crate) fn outputs() -> Vec<Destination> {
+    let usable = all_cards().into_iter().filter(|c| c.abilities & 2 != 0);
+    usable.map(|c| Destination::DeckLink { id: c.device.id, name: c.device.name }).collect()
 }
 
 pub(crate) fn devices() -> Vec<CaptureDevice> {
@@ -381,12 +417,15 @@ unsafe fn describe(mode: Raw) -> Format {
     }
 }
 
-fn formats(input: &Com<Input>) -> Vec<Format> {
+type ListModes = unsafe extern "system" fn(Raw, *mut Raw) -> Hr;
+
+/// Formats d'une entrée ou d'une sortie : l'appel est le même.
+fn formats(object: Raw, list: ListModes) -> Vec<Format> {
     let mut out = Vec::new();
     let mut raw = std::ptr::null_mut();
     // SAFETY: objets rendus par le pilote, chacun repris par un `Com`.
     unsafe {
-        if (input.modes)(input.raw, &mut raw) < 0 {
+        if list(object, &mut raw) < 0 {
             return out;
         }
         let Some(iterator) = Com::<Iterator_>::own(raw) else { return out };
@@ -411,7 +450,7 @@ pub(crate) fn modes(device: &CaptureDevice) -> Vec<CaptureMode> {
     if card.detection {
         return Vec::new();
     }
-    let modes = formats(&card.input).into_iter().map(|f| CaptureMode {
+    let modes = formats(card.input.raw, card.input.modes).into_iter().map(|f| CaptureMode {
         width: f.width,
         height: f.height,
         fps: f.fps,
@@ -553,7 +592,7 @@ pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
     let card = cards().into_iter().find(|c| c.device.id == spec.id).ok_or("carte introuvable")?;
     let input = card.input;
     let wanted = spec.mode.as_ref().map(|m| m.format.clone());
-    let known = formats(&input);
+    let known = formats(input.raw, input.modes);
     let start = known
         .iter()
         .find(|f| wanted.as_ref().is_some_and(|w| code_name(f.code) == *w))
@@ -630,4 +669,104 @@ fn pump(
         }
     }
     Ok(())
+}
+
+/// Émission vers une carte. Le format du programme doit exister tel quel sur la
+/// carte : elle ne convertit ni la taille ni la cadence.
+pub(crate) struct Playback {
+    /// Images prêtées par le pilote, remplies à tour de rôle.
+    frames: Vec<Com<Frame>>,
+    output: Com<Playout>,
+    _card: Com<DeckLink>,
+    format: Option<output::Format>,
+    packer: Packer,
+    next: usize,
+}
+
+impl Playback {
+    pub fn open(id: &str) -> Result<Self, String> {
+        let card = all_cards().into_iter().find(|c| c.device.id == id).ok_or("carte introuvable")?.card;
+        let output = card.cast(&IID_OUTPUT).ok_or("cette carte n'a pas de sortie")?;
+        Ok(Self { frames: Vec::new(), output, _card: card, format: None, packer: Packer::default(), next: 0 })
+    }
+
+    fn close(&mut self) {
+        self.frames.clear();
+        if self.format.take().is_some() {
+            // SAFETY: sortie que l'on a activée.
+            unsafe { (self.output.disable)(self.output.raw) };
+        }
+    }
+
+    fn start(&mut self, wanted: output::Format) -> Result<(), String> {
+        self.close();
+        let o = &self.output;
+        let (width, height) = (wanted.width, wanted.height);
+        let modes = formats(o.raw, o.modes);
+        let same = |m: &&Format| {
+            (m.width, m.height) == (width, height)
+                && m.top_first.is_none()
+                && (m.fps - wanted.fps()).abs() < 0.005
+        };
+        let refused = || format!("la carte ne sait pas sortir du {}", wanted.label());
+        let mode = modes.iter().find(same).ok_or_else(refused)?;
+        // SAFETY: suite d'appels du SDK ; chaque image créée est reprise par un `Com`.
+        unsafe {
+            let (mut actual, mut ok): (u32, Flag) = (0, 0);
+            let r = (o.supports)(o.raw, 0, mode.code, UYVY, NO_CONVERSION, 0, &mut actual, &mut ok);
+            if r < 0 || ok == 0 {
+                return Err(refused());
+            }
+            if (o.enable)(o.raw, mode.code, 0) < 0 {
+                return Err("carte occupée par un autre logiciel".into());
+            }
+            self.format = Some(wanted);
+            for _ in 0..3 {
+                let mut raw = std::ptr::null_mut();
+                let row = width as i32 * 2;
+                let r = (o.create)(o.raw, width as i32, height as i32, row, UYVY, 0, &mut raw);
+                let frame = if r < 0 { None } else { Com::own(raw) };
+                self.frames.push(frame.ok_or("la carte n'a plus de mémoire")?);
+            }
+        }
+        log::info!("DeckLink : sortie {}", wanted.label());
+        Ok(())
+    }
+}
+
+/// `bmdNoVideoOutputConversion`.
+const NO_CONVERSION: u32 = u32::from_be_bytes(*b"none");
+
+impl Output for Playback {
+    fn send(&mut self, shot: Picture) -> Result<(), String> {
+        if self.format != Some(shot.format()) {
+            self.start(shot.format())?;
+        }
+        let picture = self.packer.run(&shot, Pixel::UYVY422)?;
+        self.next = (self.next + 1) % self.frames.len();
+        let frame = &self.frames[self.next];
+        // SAFETY: image de la carte, à la taille que l'on a demandée ; elle
+        // n'est plus affichée depuis deux images.
+        unsafe {
+            let mut bytes = std::ptr::null_mut();
+            if (frame.bytes)(frame.raw, &mut bytes) < 0 || bytes.is_null() {
+                return Err("image refusée par la carte".into());
+            }
+            let row = shot.width as usize * 2;
+            let stride = ((frame.row_bytes)(frame.raw).max(0) as usize).max(row);
+            let size = stride * (shot.height as usize - 1) + row;
+            let to = std::slice::from_raw_parts_mut(bytes as *mut u8, size);
+            copy_rows(picture.data(0), picture.stride(0), to, stride, row);
+            if (self.output.display)(self.output.raw, frame.raw) < 0 {
+                return Err("la carte ne répond plus".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.close();
+    }
 }

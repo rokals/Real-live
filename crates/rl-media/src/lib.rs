@@ -1,6 +1,7 @@
 //! Lecture de fichiers vidéo avec FFmpeg.
 
 mod aja;
+mod camera;
 mod capture;
 mod convert;
 mod decklink;
@@ -10,6 +11,7 @@ mod frame;
 mod hardware;
 mod live;
 mod ndi;
+mod output;
 mod player;
 mod screen;
 mod web;
@@ -17,7 +19,8 @@ mod web;
 pub use capture::{CaptureDevice, CaptureMode, CaptureSpec, Driver, devices, modes};
 pub use frame::VideoFrame;
 pub use live::{Live, LiveStatus, Signal};
-pub use ndi::{Sender as NdiSender, available as ndi_available};
+pub use ndi::available as ndi_available;
+pub use output::{Destination, Output, Shot, destinations, open as open_output};
 pub use player::{MediaInfo, MediaKind, Phase, Player, Status};
 pub use screen::screens;
 pub use web::browser;

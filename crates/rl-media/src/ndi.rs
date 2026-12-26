@@ -5,6 +5,7 @@
 use crate::capture::{CaptureDevice, CaptureSpec, Driver};
 use crate::frame::from_card;
 use crate::live::{Intake, Signal, Sink};
+use crate::output::{Output, Shot};
 use ffmpeg_next::format::Pixel;
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -328,9 +329,6 @@ pub struct Sender {
     raw: Raw,
 }
 
-// SAFETY: NDI accepte qu'un émetteur change de fil ; un seul l'utilise à la fois.
-unsafe impl Send for Sender {}
-
 impl Sender {
     pub fn open(name: &str) -> Result<Self, String> {
         let ndi = ndi().ok_or("NDI n'est pas installé (ndi.video)")?;
@@ -345,34 +343,35 @@ impl Sender {
         }
         Ok(Self { ndi, raw })
     }
+}
 
-    /// Envoie une image RVBA opaque. Rend la main une fois l'image encodée.
-    pub fn send(&self, data: &[u8], (width, height): (u32, u32), stride: u32, rate: (u32, u32)) {
-        if width == 0 || data.len() < stride as usize * height as usize || stride < width * 4 {
-            return;
+impl Output for Sender {
+    fn send(&mut self, shot: Shot) -> Result<(), String> {
+        if !shot.valid() {
+            return Err("image invalide".into());
         }
         let video = Video {
-            width: width as c_int,
-            height: height as c_int,
+            width: shot.width as c_int,
+            height: shot.height as c_int,
             four_cc: RGBX,
-            rate: [rate.0 as c_int, rate.1 as c_int],
+            rate: [shot.rate.0 as c_int, shot.rate.1 as c_int],
             aspect: 0.0, // pixels carrés
             layout: PROGRESSIVE,
             timecode: SYNTHESIZE,
-            data: data.as_ptr() as *mut u8,
-            stride: stride as c_int,
+            data: shot.data.as_ptr() as *mut u8,
+            stride: shot.stride as c_int,
             metadata: ptr::null(),
             timestamp: 0,
         };
         // SAFETY: taille vérifiée ; l'envoi synchrone ne garde pas le pointeur
         // et n'écrit pas dedans.
         unsafe { (self.ndi.send_video)(self.raw, &video) };
+        Ok(())
     }
 
-    /// Nombre de récepteurs connectés.
-    pub fn viewers(&self) -> u32 {
+    fn viewers(&self) -> Option<u32> {
         // SAFETY: émetteur valide, sans attente.
-        unsafe { (self.ndi.send_viewers)(self.raw, 0) }.max(0) as u32
+        Some(unsafe { (self.ndi.send_viewers)(self.raw, 0) }.max(0) as u32)
     }
 }
 
