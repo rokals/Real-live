@@ -106,6 +106,14 @@ struct Playout : IDeckLinkOutput {
     IDeckLink* owner;
     bool enabled = false;
     int shown = 0;
+    // Son : ce que la carte joue en ce moment, en millièmes, et sa mémoire.
+    std::atomic<int> left{0}, right{0};
+    std::atomic<bool> speaking{false};
+    std::chrono::steady_clock::time_point began;
+    std::atomic<int64_t> wrote{0};
+    int64_t played() {
+        return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count() * 48 / 1000;
+    }
     explicit Playout(IDeckLink* o) : owner(o) { owner->AddRef(); }
     ~Playout() override { DisableVideoOutput(); owner->Release(); }
     HRESULT DoesSupportVideoMode(BMDVideoConnection c, BMDDisplayMode m, BMDPixelFormat f, BMDVideoOutputConversionMode v,
@@ -137,7 +145,7 @@ struct Playout : IDeckLinkOutput {
         const unsigned char* p = (unsigned char*)b + f->GetRowBytes() * 1079 + 1918 * 2;
         const std::string path = getenv("FAKE_DECKLINK_OUT"), temporary = path + ".tmp";
         FILE* o = fopen(temporary.c_str(), "w");
-        fprintf(o, "%d %d %d %d", p[0], p[1], p[2], ++shown);
+        fprintf(o, "%d %d %d %d %d %d", p[0], p[1], p[2], ++shown, left.load(), right.load());
         fclose(o);
         rename(temporary.c_str(), path.c_str());
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -146,13 +154,29 @@ struct Playout : IDeckLinkOutput {
     HRESULT ScheduleVideoFrame(IDeckLinkVideoFrame*, BMDTimeValue, BMDTimeValue, BMDTimeScale) override { return E_NOTIMPL; }
     HRESULT SetScheduledFrameCompletionCallback(IDeckLinkVideoOutputCallback*) override { return E_NOTIMPL; }
     HRESULT GetBufferedVideoFrameCount(uint32_t*) override { return E_NOTIMPL; }
-    HRESULT EnableAudioOutput(BMDAudioSampleRate, BMDAudioSampleType, uint32_t, BMDAudioOutputStreamType) override { return E_NOTIMPL; }
-    HRESULT DisableAudioOutput() override { return E_NOTIMPL; }
-    HRESULT WriteAudioSamplesSync(void*, uint32_t, uint32_t*) override { return E_NOTIMPL; }
+    HRESULT EnableAudioOutput(BMDAudioSampleRate r, BMDAudioSampleType t, uint32_t n, BMDAudioOutputStreamType s) override {
+        if (!enabled || r != bmdAudioSampleRate48kHz || t != bmdAudioSampleType32bitInteger || n != 2
+            || s != bmdAudioOutputStreamContinuous) return E_INVALIDARG;
+        speaking = true; began = std::chrono::steady_clock::now(); return S_OK;
+    }
+    HRESULT DisableAudioOutput() override { speaking = false; return S_OK; }
+    HRESULT WriteAudioSamplesSync(void* b, uint32_t n, uint32_t* written) override {
+        if (!speaking) return E_FAIL;
+        // N'en prend qu'une partie, comme une carte presque pleine.
+        *written = n > 100 ? 100 : n;
+        const int32_t* s = (int32_t*)b;
+        left = int(s[0] / 2147483.648); right = int(s[1] / 2147483.648);
+        if (wrote < played()) wrote = played();
+        wrote += *written;
+        return S_OK;
+    }
     HRESULT BeginAudioPreroll() override { return E_NOTIMPL; }
     HRESULT EndAudioPreroll() override { return E_NOTIMPL; }
     HRESULT ScheduleAudioSamples(void*, uint32_t, BMDTimeValue, BMDTimeScale, uint32_t*) override { return E_NOTIMPL; }
-    HRESULT GetBufferedAudioSampleFrameCount(uint32_t*) override { return E_NOTIMPL; }
+    HRESULT GetBufferedAudioSampleFrameCount(uint32_t* n) override {
+        const int64_t rest = wrote - played();
+        *n = rest > 0 ? uint32_t(rest) : 0; return S_OK;
+    }
     HRESULT FlushBufferedAudioSamples() override { return E_NOTIMPL; }
     HRESULT SetAudioCallback(IDeckLinkAudioOutputCallback*) override { return E_NOTIMPL; }
     HRESULT StartScheduledPlayback(BMDTimeValue, BMDTimeScale, double) override { return E_NOTIMPL; }

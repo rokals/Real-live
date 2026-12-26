@@ -8,6 +8,7 @@ use crate::live::{Intake, Signal, Sink};
 use crate::output::{Output, Shot};
 use ffmpeg_next::format::Pixel;
 use libloading::Library;
+use rl_audio::RATE;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::ptr;
@@ -106,6 +107,7 @@ struct Ndi {
     send_create: unsafe extern "C" fn(*const SendOptions) -> Raw,
     send_destroy: unsafe extern "C" fn(Raw),
     send_video: unsafe extern "C" fn(Raw, *const Video),
+    send_audio: unsafe extern "C" fn(Raw, *const Audio),
     send_viewers: unsafe extern "C" fn(Raw, u32) -> c_int,
     /// Recherche permanente : une source met quelques secondes à se signaler.
     /// Un seul fil à la fois, la liste rendue ne vaut que jusqu'à l'appel suivant.
@@ -173,6 +175,7 @@ fn load() -> Option<Ndi> {
                 send_create: function!("NDIlib_send_create"),
                 send_destroy: function!("NDIlib_send_destroy"),
                 send_video: function!("NDIlib_send_send_video_v2"),
+                send_audio: function!("NDIlib_send_send_audio_v2"),
                 send_viewers: function!("NDIlib_send_get_no_connections"),
                 finder: Mutex::new(Finder(ptr::null_mut())),
             };
@@ -363,6 +366,8 @@ unsafe fn convert(v: &Video) -> Option<ffmpeg_next::frame::Video> {
 pub struct Sender {
     ndi: &'static Ndi,
     raw: Raw,
+    /// Son à envoyer, une voie après l'autre.
+    sound: Vec<f32>,
 }
 
 impl Sender {
@@ -377,7 +382,7 @@ impl Sender {
         if raw.is_null() {
             return Err("NDI refuse cette sortie : son nom est peut-être déjà pris".into());
         }
-        Ok(Self { ndi, raw })
+        Ok(Self { ndi, raw, sound: Vec::new() })
     }
 }
 
@@ -402,6 +407,24 @@ impl Output for Sender {
         // SAFETY: taille vérifiée ; l'envoi synchrone ne garde pas le pointeur
         // et n'écrit pas dedans.
         unsafe { (self.ndi.send_video)(self.raw, &video) };
+        if shot.sound.is_empty() {
+            return Ok(());
+        }
+        self.sound.clear();
+        self.sound.extend(shot.sound.iter().map(|f| f[0]).chain(shot.sound.iter().map(|f| f[1])));
+        let samples = shot.sound.len();
+        let audio = Audio {
+            rate: RATE as c_int,
+            channels: 2,
+            samples: samples as c_int,
+            timecode: SYNTHESIZE,
+            data: self.sound.as_mut_ptr(),
+            channel_stride: (samples * size_of::<f32>()) as c_int,
+            metadata: ptr::null(),
+            timestamp: 0,
+        };
+        // SAFETY: deux voies de `samples` valeurs ; l'envoi copie avant de rendre la main.
+        unsafe { (self.ndi.send_audio)(self.raw, &audio) };
         Ok(())
     }
 

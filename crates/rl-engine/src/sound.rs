@@ -2,7 +2,7 @@
 //! exactement ce que l'on voit, quelle que soit la sortie.
 use crate::input::Input;
 use crate::mixer::Mixer;
-use crate::model::{Listen, MIXES, SpeakerConfig, Strip};
+use crate::model::{InputId, Listen, MIXES, Route, SpeakerConfig, Strip};
 use crossbeam_channel::Sender;
 use rl_audio::{Frame, Level, Meter, RATE, SILENCE, Speaker, SpeakerState, gain};
 use rl_core::FrameRate;
@@ -15,6 +15,7 @@ const LONGEST: usize = RATE as usize / 4;
 pub(crate) struct Channel {
     gain: f32,
     sends: [f32; MIXES],
+    solo: f32,
     meter: Meter,
     /// A déjà fait du bruit : sa tranche mérite d'être montrée.
     pub heard: bool,
@@ -44,6 +45,12 @@ impl Master {
     pub fn block(&self) -> &[Frame] {
         &self.block
     }
+
+    /// Silence de même longueur : une sortie muette garde son compte d'échantillons.
+    pub fn quiet(&self) -> &[Frame] {
+        static QUIET: [Frame; LONGEST] = [SILENCE; LONGEST];
+        &QUIET[..self.block.len()]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +66,11 @@ pub(crate) struct Sound {
     ticks: u64,
     done: u64,
     speakers: Vec<(SpeakerConfig, Speaker)>,
+    /// Entrées écoutées seules, au casque.
+    pub solo: Vec<InputId>,
+    monitor: Vec<Frame>,
+    /// Part du programme dans l'écoute : zéro dès qu'une entrée est en solo.
+    rest: f32,
     taps: Vec<(Listen, Sender<Vec<Frame>>)>,
 }
 
@@ -110,6 +122,19 @@ impl Sound {
         self.speakers.iter().map(|(_, s)| SpeakerStatus { state: s.state(), cuts: s.cuts() }).collect()
     }
 
+    /// Son qui accompagne l'image d'une sortie : celui de son programme, même pour
+    /// un aperçu, ou celui de l'entrée fixe.
+    pub fn of<'a>(route: Route, inputs: &'a [Input], mixers: &'a [Mixer; MIXES]) -> &'a [Frame] {
+        match route {
+            Route::Program(n) | Route::Preview(n) => mixers.get(n).map_or(&[], |m| m.master.block()),
+            Route::Input(id) => match inputs.iter().find(|i| i.id == id) {
+                Some(i) if !i.config.sound.mute => &i.channel.block,
+                _ => mixers[0].master.quiet(),
+            },
+            Route::Black => mixers[0].master.quiet(),
+        }
+    }
+
     /// Mixe le son des `ticks` images qui viennent de passer.
     pub fn run(&mut self, rate: FrameRate, ticks: u64, inputs: &mut [Input], mixers: &mut [Mixer; MIXES]) {
         self.ticks += ticks;
@@ -122,6 +147,9 @@ impl Sound {
             m.master.block.clear();
             m.master.block.resize(count, SILENCE);
         }
+        self.monitor.clear();
+        self.monitor.resize(count, SILENCE);
+        let alone = inputs.iter().any(|i| self.solo.contains(&i.id));
         for i in inputs {
             let config = i.config.sound;
             let mut block = std::mem::take(&mut i.channel.block);
@@ -148,6 +176,12 @@ impl Sound {
                 }
                 c.sends[n] = level;
             }
+            // L'écoute solo ignore le muet et l'antenne : c'est fait pour vérifier avant.
+            let solo = self.solo.contains(&i.id) as u8 as f32;
+            if sounding {
+                add(&mut self.monitor, &block, (c.solo, solo));
+            }
+            c.solo = solo;
             c.block = block;
         }
         for m in mixers.iter_mut() {
@@ -159,7 +193,12 @@ impl Sound {
             let Master { meter, block, .. } = &mut m.master;
             meter.feed(block);
         }
+        let rest = if alone { 0.0 } else { 1.0 };
+        add(&mut self.monitor, mixers[0].master.block(), (self.rest, rest));
+        self.rest = rest;
+        let monitor = &self.monitor;
         let listen = |from: Listen| match from {
+            Listen::Monitor => monitor,
             Listen::Program(n) => mixers.get(n).map_or(&[][..], |m| m.master.block()),
         };
         for (config, speaker) in &self.speakers {

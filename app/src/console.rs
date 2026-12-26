@@ -53,9 +53,16 @@ impl Console {
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("Son", "Sound")).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.speakers(ui, session, snap, settings);
+                let free = self.free_card(&settings.speakers);
+                let add = egui::Button::new(t("+ Écoute", "+ Listen"));
+                let r = ui.add_enabled(free.is_some(), add);
+                let hint = t("Écouter sur une carte son de plus", "Listen on one more sound card");
+                if let (true, Some(device)) = (r.on_hover_text(hint).clicked(), free) {
+                    settings.speakers.push(SpeakerConfig { device, from: Listen::Monitor });
+                }
             });
         });
+        self.speakers(ui, session, snap, settings);
         ui.separator();
         let dual = snap.mixes[1].enabled;
         egui::ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
@@ -64,14 +71,8 @@ impl Console {
                 for n in 0..if dual { MIXES } else { 1 } {
                     let name = if dual { format!("MASTER {}", n + 1) } else { "MASTER".into() };
                     let mut strip = session.mixes[n].master;
-                    channel_strip(
-                        ui,
-                        Id::unique(("master", n)),
-                        &name,
-                        snap.mixes[n].level,
-                        &mut strip,
-                        None,
-                    );
+                    let level = snap.mixes[n].level;
+                    channel_strip(ui, Id::unique(("master", n)), &name, level, &mut strip, None, None);
                     session.set_master(engine, n, strip);
                 }
                 let sounding = |id| snap.inputs.iter().find(|i| i.id == id);
@@ -85,7 +86,13 @@ impl Console {
                     let mut config = item.config.clone();
                     let (id, name) = (item.id, format!("{}  {}", index + 1, item.name));
                     let sends = Sends { dual, picture };
-                    channel_strip(ui, Id::unique(id), &name, level, &mut config.sound, Some(sends));
+                    let mut solo = session.solo.contains(&id);
+                    let before = solo;
+                    let s = Some(&mut solo);
+                    channel_strip(ui, Id::unique(id), &name, level, &mut config.sound, Some(sends), s);
+                    if solo != before {
+                        session.toggle_solo(engine, id);
+                    }
                     session.configure(engine, id, config);
                 }
                 if !any {
@@ -105,48 +112,69 @@ impl Console {
         });
     }
 
-    /// Choix de la carte son et de ce qu'on y écoute.
+    /// Une ligne par carte son : laquelle, et ce qu'on y écoute.
     fn speakers(&mut self, ui: &mut egui::Ui, session: &Session, snap: &Snapshot, settings: &mut Settings) {
-        let title = match snap.speakers.first().map(|s| &s.state) {
-            None => (t("Aucune écoute", "No speakers").to_string(), theme::MUTED),
-            Some(SpeakerState::Playing(name)) => (name.clone(), theme::TEXT),
-            Some(SpeakerState::Opening) => (t("Ouverture…", "Opening…").into(), theme::MUTED),
-            Some(SpeakerState::Failed(_)) => (t("Carte son absente", "No sound card").into(), theme::WARN),
-        };
-        let r = ui.menu_button(RichText::new(short(&title.0, 24)).color(title.1), |ui| {
-            ui.set_min_width(220.0);
-            ui.colored_label(theme::MUTED, t("Écouter sur", "Listen on"));
-            let current = settings.speakers.first().cloned();
-            let device = current.as_ref().map(|c| c.device.clone());
-            let from = current.as_ref().map_or(Listen::Program(0), |c| c.from);
-            let mut choices = vec![
-                (None, t("Aucune carte", "No device").to_string()),
-                (Some(None), t("Carte par défaut du système", "System default").to_string()),
-            ];
-            choices.extend(self.devices.iter().map(|d| (Some(Some(d.id.clone())), d.name.clone())));
-            for (value, label) in choices {
-                if ui.selectable_label(device == value, label).clicked() {
-                    settings.speakers =
-                        value.map(|device| SpeakerConfig { device, from }).into_iter().collect();
-                }
-            }
-            if session.view != View::Single && current.is_some() {
-                ui.separator();
-                for n in 0..MIXES {
-                    let label = format!("{} {}", t("Programme", "Program"), n + 1);
-                    if ui.selectable_label(from == Listen::Program(n), label).clicked() {
-                        settings.speakers[0].from = Listen::Program(n);
+        let list = &mut settings.speakers;
+        let mut removed = None;
+        for n in 0..list.len() {
+            ui.horizontal(|ui| {
+                let status = snap.speakers.get(n);
+                let (name, color, hint) = match status.map(|s| &s.state) {
+                    Some(SpeakerState::Playing(name)) => (name.clone(), theme::TEXT, None),
+                    Some(SpeakerState::Failed(e)) => {
+                        (t("Carte son absente", "No sound card").into(), theme::WARN, Some(e.clone()))
                     }
+                    _ => (t("Ouverture…", "Opening…").into(), theme::MUTED, None),
+                };
+                let r = ui.menu_button(RichText::new(short(&name, 20)).color(color), |ui| {
+                    ui.set_min_width(220.0);
+                    let system = t("Carte par défaut du système", "System default").to_string();
+                    let cards = self.devices.iter().map(|d| (Some(d.id.clone()), d.name.clone()));
+                    for (device, label) in std::iter::once((None, system)).chain(cards) {
+                        // Une carte ne s'ouvre qu'une fois.
+                        let free = list.iter().enumerate().all(|(i, c)| i == n || c.device != device);
+                        let chosen = list[n].device == device;
+                        if ui.add_enabled(free, egui::Button::selectable(chosen, label)).clicked() {
+                            list[n].device = device;
+                        }
+                    }
+                });
+                r.response.on_hover_text(hint.unwrap_or_else(|| {
+                    format!("{name}\n{} : {}", t("Coupures", "Dropouts"), status.map_or(0, |s| s.cuts))
+                }));
+                let dual = session.view != View::Single;
+                let label = |l: Listen| match l {
+                    Listen::Monitor => t("Solo ou programme", "Solo or program").to_string(),
+                    Listen::Program(n) if dual => format!("{} {}", t("Programme", "Program"), n + 1),
+                    Listen::Program(_) => t("Programme", "Program").to_string(),
+                };
+                let r = ui.menu_button(RichText::new(label(list[n].from)).color(theme::MUTED), |ui| {
+                    ui.set_min_width(150.0);
+                    let programs = (0..if dual { MIXES } else { 1 }).map(Listen::Program);
+                    for from in std::iter::once(Listen::Monitor).chain(programs) {
+                        if ui.selectable_label(list[n].from == from, label(from)).clicked() {
+                            list[n].from = from;
+                        }
+                    }
+                });
+                r.response.on_hover_text(t(
+                    "« Solo ou programme » : les entrées en SOLO, sinon le programme. Pour un casque.",
+                    "“Solo or program”: inputs set to SOLO, otherwise the program. For headphones.",
+                ));
+                if ui.small_button("×").on_hover_text(t("Fermer cette écoute", "Close")).clicked() {
+                    removed = Some(n);
                 }
-            }
-        });
-        if let Some(s) = snap.speakers.first() {
-            let text = match &s.state {
-                SpeakerState::Failed(e) => e.clone(),
-                _ => format!("{} : {}", t("Coupures", "Dropouts"), s.cuts),
-            };
-            r.response.on_hover_text(text);
+            });
         }
+        if let Some(n) = removed {
+            list.remove(n);
+        }
+    }
+
+    /// Première carte encore libre, celle du système d'abord.
+    fn free_card(&self, list: &[SpeakerConfig]) -> Option<Option<String>> {
+        let cards = self.devices.iter().map(|d| Some(d.id.clone()));
+        std::iter::once(None).chain(cards).find(|d| list.iter().all(|c| c.device != *d))
     }
 }
 
@@ -191,6 +219,7 @@ fn channel_strip(
     level: Level,
     strip: &mut Strip,
     sends: Option<Sends>,
+    solo: Option<&mut bool>,
 ) {
     ui.push_id(id, |ui| {
         ui.vertical(|ui| {
@@ -205,14 +234,28 @@ fn channel_strip(
             let color = if strip.gain_db > 0.05 { theme::WARN } else { theme::MUTED };
             let text = RichText::new(gain_text(strip.gain_db)).monospace().size(11.0).color(color);
             ui.add_sized(vec2(WIDTH, 14.0), egui::Label::new(text));
-            let mute = egui::Button::new(RichText::new(t("MUET", "MUTE")).size(11.0)).fill(if strip.mute {
-                theme::WARN.gamma_multiply(0.6)
-            } else {
-                theme::CARD
+            let button = |text: &str, on: bool, color: Color32| {
+                let fill = if on { color.gamma_multiply(0.6) } else { theme::CARD };
+                egui::Button::new(RichText::new(text).size(10.0)).fill(fill)
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let width = if solo.is_some() { (WIDTH - 2.0) / 2.0 } else { WIDTH };
+                if ui
+                    .add_sized(vec2(width, 22.0), button(t("MUET", "MUTE"), strip.mute, theme::WARN))
+                    .clicked()
+                {
+                    strip.mute = !strip.mute;
+                }
+                if let Some(solo) = solo {
+                    let r = ui.add_sized(vec2(width, 22.0), button("SOLO", *solo, theme::ACCENT));
+                    let hint =
+                        t("Au casque seulement, sans toucher à l'antenne", "Headphones only, never on air");
+                    if r.on_hover_text(hint).clicked() {
+                        *solo = !*solo;
+                    }
+                }
             });
-            if ui.add_sized(vec2(WIDTH, 22.0), mute).clicked() {
-                strip.mute = !strip.mute;
-            }
             if let Some(s) = sends {
                 follow(ui, strip, &s);
             }

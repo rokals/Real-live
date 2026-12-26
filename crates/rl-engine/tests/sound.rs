@@ -223,3 +223,39 @@ fn live_sound_goes_on_air() {
         }
     });
 }
+
+/// Au casque : le programme, puis seulement l'entrée en solo, même hors antenne.
+#[test]
+fn solo_is_heard_before_going_on_air() {
+    calmly((50, 1), |r| {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(low) = tone(dir.path(), 400) else { return };
+        let (a, b) = (r.engine.add(low), r.engine.add(tone(dir.path(), 1000).unwrap()));
+        r.ready(a);
+        r.ready(b);
+        let (tx, ear) = unbounded();
+        r.engine.send(Command::Tap(Listen::Monitor, tx));
+        r.engine.mix(0, Mix::CutTo(Some(a)));
+        r.engine.send(Command::Play(b, true));
+        let heard = || {
+            r.hear(0, 0.3);
+            while ear.try_recv().is_ok() {}
+            let mut s = Vec::new();
+            while s.len() < 19_200 {
+                s.extend(ear.recv_timeout(Duration::from_secs(2)).unwrap().iter().map(|f| f[0]));
+            }
+            [note(&s, 400.0), note(&s, 1000.0)]
+        };
+        let near = |got: [f32; 2], want: [f32; 2]| {
+            assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.03), "{got:?} au lieu de {want:?}");
+        };
+        near(heard(), [FULL, 0.0]);
+        r.engine.send(Command::Solo(vec![b]));
+        near(heard(), [0.0, FULL]);
+        // Ce qui passe à l'antenne n'en sait rien.
+        let s = r.hear(0, 0.4);
+        assert!((note(&s, 400.0) - FULL).abs() < 0.03 && note(&s, 1000.0) < 0.002);
+        r.engine.send(Command::Solo(vec![]));
+        near(heard(), [FULL, 0.0]);
+    });
+}

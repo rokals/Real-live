@@ -64,6 +64,8 @@ pub enum Command {
     SetSpeakers(Vec<SpeakerConfig>),
     /// Copie d'un son, bloc par bloc, jusqu'à ce que le destinataire disparaisse.
     Tap(Listen, Sender<Vec<Frame>>),
+    /// Entrées à écouter seules sur les cartes réglées en écoute.
+    Solo(Vec<InputId>),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -281,6 +283,9 @@ impl Worker {
             self.advance(dt);
             // Avant l'image : une carte graphique débordée ne coupe jamais le son.
             self.sound.run(self.format.rate, tick.skipped + 1, &mut self.inputs, &mut self.mixes);
+            for s in &mut self.sending {
+                s.listen(Sound::of(s.config.route, &self.inputs, &self.mixes));
+            }
             if self.comp.ready() {
                 self.render(tick);
                 self.stats.frames += 1;
@@ -426,6 +431,7 @@ impl Worker {
             Command::SetBudget(bytes) => self.budget.set_limit(bytes),
             Command::SetHardwareDecoding(on) => self.hardware = on,
             Command::SetSpeakers(list) => self.sound.set_speakers(list),
+            Command::Solo(list) => self.sound.solo = list,
             Command::Tap(from, to) => self.sound.tap(from, to),
             Command::ResetStats => {
                 self.stats.dropped = 0;
@@ -540,7 +546,7 @@ impl Worker {
             }
         }
         self.comp.render(&passes);
-        for s in &self.sending {
+        for s in &mut self.sending {
             let target = match s.config.route {
                 Route::Program(n) => self.mixes.get(n).map(Mixer::program_target),
                 Route::Preview(n) => self.mixes.get(n).map(Mixer::preview_target),

@@ -6,12 +6,13 @@
 //! que les pilotes plus récents continuent d'accepter.
 use crate::capture::{CaptureDevice, CaptureMode, CaptureSpec, Driver};
 use crate::live::{Ear, Intake, Sink};
-use crate::output::{self, Destination, Output, Packer, Shot as Picture, copy_rows};
+use crate::output::{self, Destination, Output, Packer, Shot as Picture, copy_rows, to_int};
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::frame;
+use rl_audio::{Bridge, SILENCE};
 use std::ffi::{c_long, c_ulong, c_void};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -167,6 +168,13 @@ struct Playout {
     create: unsafe extern "system" fn(Raw, i32, i32, i32, u32, u32, *mut Raw) -> Hr,
     ancillary: unsafe extern "system" fn(Raw, u32, *mut Raw) -> Hr,
     display: unsafe extern "system" fn(Raw, Raw) -> Hr,
+    /// Émission programmée d'avance : on ne s'en sert pas.
+    scheduled: [usize; 3],
+    enable_audio: unsafe extern "system" fn(Raw, u32, u32, u32, u32) -> Hr,
+    disable_audio: unsafe extern "system" fn(Raw) -> Hr,
+    write_audio: unsafe extern "system" fn(Raw, Raw, u32, *mut u32) -> Hr,
+    preroll: [usize; 3],
+    buffered_audio: unsafe extern "system" fn(Raw, *mut u32) -> Hr,
 }
 
 /// Objet du pilote ; rend sa référence en sortant de portée.
@@ -199,6 +207,14 @@ impl<T> Com<T> {
             let r = (self.unknown().query)(self.raw, iid(id), &mut out);
             if r < 0 { None } else { Com::own(out) }
         }
+    }
+}
+
+impl<T> Clone for Com<T> {
+    fn clone(&self) -> Self {
+        // SAFETY: objet valide ; la copie possède la référence prise ici.
+        unsafe { (self.unknown().add_ref)(self.raw) };
+        Self { raw: self.raw, table: self.table }
     }
 }
 
@@ -715,6 +731,76 @@ fn pump(
     Ok(())
 }
 
+/// Son gardé d'avance dans la carte, en échantillons.
+const CARD_AHEAD: u32 = SOUND_RATE / 50;
+/// Écriture minimale : inutile de réveiller la carte pour presque rien.
+const CARD_BLOCK: u32 = 240;
+
+/// Envoie le son sur son propre fil : la carte a son horloge, et l'écriture peut
+/// attendre sans retenir l'image.
+struct Voice {
+    bridge: Bridge,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Voice {
+    fn start(output: Com<Playout>) -> Option<Self> {
+        // SAFETY: sortie image déjà activée, comme le veut le SDK.
+        if unsafe { (output.enable_audio)(output.raw, SOUND_RATE, SOUND_BITS, 2, 0) } < 0 {
+            log::warn!("DeckLink : la carte refuse le son, l'image part seule");
+            return None;
+        }
+        let (bridge, stop) = (Bridge::new(0.012), Arc::new(AtomicBool::new(false)));
+        let (b, s) = (bridge.clone(), stop.clone());
+        let run = move || speak(&output, &b, &s);
+        let thread = std::thread::Builder::new().name("son DeckLink".into()).spawn(run).ok();
+        Some(Self { bridge, stop, thread })
+    }
+}
+
+impl Drop for Voice {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn speak(output: &Com<Playout>, bridge: &Bridge, stop: &AtomicBool) {
+    let mut block = Vec::new();
+    while !stop.load(Relaxed) {
+        let mut buffered = 0;
+        // SAFETY: objet valide tant que ce fil le tient.
+        unsafe { (output.buffered_audio)(output.raw, &mut buffered) };
+        if buffered + CARD_BLOCK > CARD_AHEAD {
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        block.resize(CARD_BLOCK as usize, SILENCE);
+        bridge.pull(&mut block);
+        let samples: Vec<[i32; 2]> = block.iter().map(|f| f.map(to_int)).collect();
+        let mut done = 0;
+        while done < samples.len() && !stop.load(Relaxed) {
+            let rest = &samples[done..];
+            let mut written = 0;
+            // SAFETY: `rest` contient bien ce nombre d'échantillons stéréo 32 bits,
+            // que la carte ne fait que lire.
+            let r = unsafe {
+                (output.write_audio)(output.raw, rest.as_ptr() as Raw, rest.len() as u32, &mut written)
+            };
+            if r < 0 {
+                return;
+            }
+            if written == 0 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            done += written as usize;
+        }
+    }
+}
+
 /// Émission vers une carte. Le format du programme doit exister tel quel sur la
 /// carte : elle ne convertit ni la taille ni la cadence.
 pub(crate) struct Playback {
@@ -725,20 +811,35 @@ pub(crate) struct Playback {
     format: Option<output::Format>,
     packer: Packer,
     next: usize,
+    voice: Option<Voice>,
 }
 
 impl Playback {
     pub fn open(id: &str) -> Result<Self, String> {
         let card = all_cards().into_iter().find(|c| c.device.id == id).ok_or("carte introuvable")?.card;
         let output = card.cast(&IID_OUTPUT).ok_or("cette carte n'a pas de sortie")?;
-        Ok(Self { frames: Vec::new(), output, _card: card, format: None, packer: Packer::default(), next: 0 })
+        Ok(Self {
+            frames: Vec::new(),
+            output,
+            _card: card,
+            format: None,
+            packer: Packer::default(),
+            next: 0,
+            voice: None,
+        })
     }
 
     fn close(&mut self) {
         self.frames.clear();
         if self.format.take().is_some() {
-            // SAFETY: sortie que l'on a activée.
-            unsafe { (self.output.disable)(self.output.raw) };
+            let spoke = self.voice.take().is_some();
+            // SAFETY: sortie que l'on a activée ; plus aucun fil n'y écrit de son.
+            unsafe {
+                if spoke {
+                    (self.output.disable_audio)(self.output.raw);
+                }
+                (self.output.disable)(self.output.raw);
+            }
         }
     }
 
@@ -773,6 +874,7 @@ impl Playback {
                 self.frames.push(frame.ok_or("la carte n'a plus de mémoire")?);
             }
         }
+        self.voice = Voice::start(self.output.clone());
         log::info!("DeckLink : sortie {}", wanted.label());
         Ok(())
     }
@@ -785,6 +887,9 @@ impl Output for Playback {
     fn send(&mut self, shot: Picture) -> Result<(), String> {
         if self.format != Some(shot.format()) {
             self.start(shot.format())?;
+        }
+        if let Some(v) = &self.voice {
+            v.bridge.push(shot.sound);
         }
         let picture = self.packer.run(&shot, Pixel::UYVY422)?;
         self.next = (self.next + 1) % self.frames.len();

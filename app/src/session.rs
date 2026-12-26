@@ -49,9 +49,19 @@ pub struct Session {
     pub take_fade: bool,
     pub outputs: Vec<Output>,
     pub multiview: Multiview,
+    /// Entrées écoutées seules ; le temps d'une vérification, jamais enregistré.
+    pub solo: Vec<InputId>,
 }
 
 impl Session {
+    pub fn toggle_solo(&mut self, engine: &Engine, id: InputId) {
+        match self.solo.iter().position(|s| *s == id) {
+            Some(n) => _ = self.solo.remove(n),
+            None => self.solo.push(id),
+        }
+        engine.send(Command::Solo(self.solo.clone()));
+    }
+
     pub fn setup(&self) -> &MixSetup {
         &self.mixes[self.active]
     }

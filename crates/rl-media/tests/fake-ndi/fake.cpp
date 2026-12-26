@@ -85,7 +85,8 @@ int NDIlib_recv_get_no_connections(NDIlib_recv_instance_t) { return 1; }
 
 // Émission : la dernière image reçue de chaque sortie est résumée dans un
 // fichier « <dossier>/<nom> », seul moyen simple de la montrer au test.
-struct NDIlib_send_instance_type { std::string file; };
+// Avec elle, le son : ses valeurs en millièmes et le nombre d'échantillons reçus.
+struct NDIlib_send_instance_type { std::string file; int left = 0, right = 0; long samples = 0; };
 NDIlib_send_instance_t NDIlib_send_create(const NDIlib_send_create_t* o) {
     if (o->clock_video || o->clock_audio || o->p_groups) return nullptr;
     return new NDIlib_send_instance_type{std::string(getenv("FAKE_NDI_OUT")) + "/" + o->p_ndi_name};
@@ -99,7 +100,15 @@ void NDIlib_send_send_video_v2(NDIlib_send_instance_t s, const NDIlib_video_fram
     const uint8_t* p = v->p_data + v->yres / 2 * v->line_stride_in_bytes + v->xres / 2 * 4;
     std::string temporary = s->file + ".tmp";
     FILE* f = fopen(temporary.c_str(), "w");
-    fprintf(f, "%d %d %d %d %d %d %d %u", v->xres, v->yres, v->frame_rate_N, v->frame_rate_D, p[0], p[1], p[2], ++n);
+    fprintf(f, "%d %d %d %d %d %d %d %u %d %d %ld", v->xres, v->yres, v->frame_rate_N, v->frame_rate_D, p[0], p[1], p[2], ++n,
+            s->left, s->right, s->samples);
     fclose(f);
     rename(temporary.c_str(), s->file.c_str());
+}
+void NDIlib_send_send_audio_v2(NDIlib_send_instance_t s, const NDIlib_audio_frame_v2_t* a) {
+    if (a->sample_rate != 48000 || a->no_channels != 2 || a->p_metadata
+        || a->channel_stride_in_bytes < a->no_samples * (int)sizeof(float)) return;
+    s->left = int(a->p_data[0] * 1000);
+    s->right = int(*(const float*)((const char*)a->p_data + a->channel_stride_in_bytes) * 1000);
+    s->samples += a->no_samples;
 }

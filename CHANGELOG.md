@@ -1,5 +1,14 @@
 # Journal des versions
 
+## 0.5.2
+
+Écoutes et sorties son.
+
+- SOLO sur chaque entrée : à écouter au casque avant de la passer à l'antenne, sans rien changer à l'antenne
+- Plusieurs cartes son à la fois : par exemple le programme dans la salle et le solo au casque
+- Le son part avec l'image dans les sorties NDI®, Blackmagic et AJA, calé sur elle
+- Une sortie réglée sur une entrée fixe emporte le son de cette entrée, seul
+
 ## 0.5.1
 
 Entrées son.

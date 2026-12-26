@@ -62,6 +62,8 @@ impl Default for Strip {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Listen {
     Program(usize),
+    /// Les entrées en solo ; sans aucune, le programme 1.
+    Monitor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

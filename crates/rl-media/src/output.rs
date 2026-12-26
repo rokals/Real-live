@@ -3,6 +3,7 @@ use crate::{aja, camera, decklink, ndi};
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::software::scaling;
 use ffmpeg_next::{ffi, frame};
+use rl_audio::Frame;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -29,6 +30,8 @@ pub struct Shot<'a> {
     /// Octets par ligne.
     pub stride: u32,
     pub rate: (u32, u32),
+    /// Son qui va avec, en 48 kHz. Sa longueur varie un peu d'une image à l'autre.
+    pub sound: &'a [Frame],
 }
 
 impl Shot<'_> {
@@ -141,4 +144,10 @@ pub(crate) fn copy_rows(from: &[u8], from_stride: usize, to: &mut [u8], to_strid
     for (to, from) in to.chunks_mut(to_stride).zip(from.chunks(from_stride)) {
         to[..row].copy_from_slice(&from[..row]);
     }
+}
+
+/// Échantillon en 32 bits, comme l'attendent les cartes.
+pub(crate) fn to_int(v: f32) -> i32 {
+    // La conversion de Rust s'arrête aux bornes : jamais de débordement.
+    (v * (1u32 << 31) as f32) as i32
 }

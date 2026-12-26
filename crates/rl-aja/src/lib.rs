@@ -77,7 +77,13 @@ mod native {
             error: *mut c_char,
             size: c_int,
         ) -> *mut c_void;
-        fn rl_aja_write(playback: *mut c_void, from: *const u8, size: c_int) -> c_int;
+        fn rl_aja_write(
+            playback: *mut c_void,
+            from: *const u8,
+            size: c_int,
+            sound: *const i32,
+            heard: c_int,
+        ) -> c_int;
     }
 
     pub const SUPPORTED: bool = true;
@@ -199,10 +205,21 @@ mod native {
             info
         }
 
-        /// Attend qu'une place se libère dans la carte. Faux si elle ne répond plus.
-        pub fn write(&mut self, from: &[u8]) -> bool {
-            // SAFETY: le tampon et sa taille vont ensemble.
-            unsafe { rl_aja_write(self.0, from.as_ptr(), from.len() as c_int) >= 0 }
+        /// Voies à entrelacer dans le son.
+        pub fn voices(&self) -> usize {
+            // SAFETY: sortie ouverte.
+            unsafe { rl_aja_voices(self.0) }.max(0) as usize
+        }
+
+        /// Attend qu'une place se libère dans la carte ; faux si l'image a été sautée,
+        /// rien si la carte ne répond plus.
+        pub fn write(&mut self, from: &[u8], sound: &[i32]) -> Option<bool> {
+            let heard = size_of_val(sound) as c_int;
+            // SAFETY: chaque tampon et sa taille vont ensemble.
+            match unsafe { rl_aja_write(self.0, from.as_ptr(), from.len() as c_int, sound.as_ptr(), heard) } {
+                ..0 => None,
+                r => Some(r > 0),
+            }
         }
     }
 
@@ -246,8 +263,12 @@ mod native {
             Info::default()
         }
 
-        pub fn write(&mut self, _: &[u8]) -> bool {
-            false
+        pub fn voices(&self) -> usize {
+            0
+        }
+
+        pub fn write(&mut self, _: &[u8], _: &[i32]) -> Option<bool> {
+            None
         }
     }
 

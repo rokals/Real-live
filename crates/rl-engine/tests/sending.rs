@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 /// Les deux tests changent l'environnement du processus : un seul à la fois.
 static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Largeur, hauteur, cadence (2), rouge, vert, bleu, numéro.
-fn received(dir: &Path, name: &str) -> Option<Vec<u32>> {
+/// Largeur, hauteur, cadence (2), rouge, vert, bleu, numéro, puis le son :
+/// gauche et droite en millièmes, échantillons reçus.
+fn received(dir: &Path, name: &str) -> Option<Vec<i64>> {
     let text = std::fs::read_to_string(dir.join(name)).ok()?;
     text.split(' ').map(|n| n.parse().ok()).collect()
 }
@@ -42,7 +43,7 @@ fn each_output_reaches_the_network_and_switches_live() {
     e.mix(0, Mix::CutTo(Some(red)));
     let to = |name: &str, route| Sending { to: Destination::Ndi(name.into()), route };
     e.send(Command::SetSending(vec![to("Un", Route::Program(0)), to("Fixe", Route::Input(green))]));
-    let shows = |name: &str, color: [u32; 3]| {
+    let shows = |name: &str, color: [i64; 3]| {
         received(dir.path(), name).is_some_and(|r| r[..4] == [322, 180, 50, 1] && r[4..7] == color)
     };
     until("programme", || shows("Un", [255, 0, 0]));
@@ -51,6 +52,23 @@ fn each_output_reaches_the_network_and_switches_live() {
     let first = received(dir.path(), "Un").unwrap()[7];
     std::thread::sleep(Duration::from_millis(500));
     assert!(received(dir.path(), "Un").unwrap()[7] > first + 20, "trop peu d'images envoyées");
+    // Chaque sortie emporte le son de ce qu'elle montre, sans en perdre.
+    let voices = e.add(steady([0.25, -0.5]));
+    let other = e.add(steady([0.75, 0.125]));
+    e.mix(0, Mix::CutTo(Some(voices)));
+    e.send(Command::SetSending(vec![to("Un", Route::Program(0)), to("Fixe", Route::Input(other))]));
+    let hears = |name: &str, sound: [i64; 2]| {
+        received(dir.path(), name).is_some_and(|r| r[8..10].iter().zip(sound).all(|(a, b)| (a - b).abs() < 4))
+    };
+    until("son du programme", || hears("Un", [250, -500]));
+    until("son de l'entrée fixe", || hears("Fixe", [750, 125]));
+    let count = || received(dir.path(), "Un").unwrap()[10] as f64;
+    let (t, before) = (Instant::now(), count());
+    std::thread::sleep(Duration::from_secs(2));
+    let rate = (count() - before) / t.elapsed().as_secs_f64();
+    assert!((rate / 48_000.0 - 1.0).abs() < 0.04, "{rate} échantillons par seconde");
+    e.mix(0, Mix::CutTo(Some(red)));
+    until("silence", || hears("Un", [0, 0]));
     // Une sortie change de source, l'autre ne bouge pas.
     e.send(Command::SetSending(vec![to("Un", Route::Input(green)), to("Fixe", Route::Black)]));
     until("changement", || shows("Un", [0, 255, 0]) && shows("Fixe", [0, 0, 0]));
@@ -61,6 +79,13 @@ fn each_output_reaches_the_network_and_switches_live() {
     until("arrêt", || !dir.path().join("Fixe").exists());
     drop(e);
     until("tout est fermé", || !dir.path().join("Un").exists());
+}
+
+/// Source en direct dont le son est une valeur fixe, facile à reconnaître.
+fn steady([left, right]: [f32; 2]) -> SourceSpec {
+    let id =
+        format!("color=gray:s=64x36:r=25,realtime[out0];aevalsrc={left}|{right}:s=48000,arealtime[out1]");
+    SourceSpec::Capture(CaptureDevice { driver: Driver::Test, id, name: "son fixe".into() }.into())
 }
 
 fn build(dir: &Path, folder: &str, library: &str) -> bool {
@@ -103,6 +128,18 @@ fn a_card_gets_the_program_and_says_why_it_cannot() {
         p[..3].iter().zip([102, 63, 240]).all(|(a, b)| a.abs_diff(b) <= 2)
     });
     until("état", || e.snapshot().sending[0].state == Ok(None));
+    let voices = e.add(steady([0.25, -0.5]));
+    e.mix(0, Mix::CutTo(Some(voices)));
+    let hears =
+        || received(dir.path(), "carte").is_some_and(|r| (r[4] - 250).abs() < 4 && (r[5] + 500).abs() < 4);
+    until("son", hears);
+    // Et il tient, même si cette machine sans carte graphique perd des images.
+    let there = |_: &i32| {
+        std::thread::sleep(Duration::from_millis(10));
+        received(dir.path(), "carte").is_none() || hears()
+    };
+    let held = (0..100).filter(there).count();
+    assert!(held >= 90, "{held} % : {:?}", e.snapshot().stats);
     e.send(Command::SetSending(vec![]));
     until("coupée", || !dir.path().join("carte").exists());
 }

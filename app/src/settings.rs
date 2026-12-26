@@ -30,7 +30,7 @@ impl Default for Settings {
             budget_mb: DEFAULT_BUDGET >> 20,
             hardware_decoding: false,
             recent: Vec::new(),
-            speakers: vec![SpeakerConfig { device: None, from: Listen::Program(0) }],
+            speakers: vec![SpeakerConfig { device: None, from: Listen::Monitor }],
         }
     }
 }

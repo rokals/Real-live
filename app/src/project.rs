@@ -167,7 +167,9 @@ impl Project {
                 engine.mix(n, Mix::SetOverlay(i, *o));
             }
         }
+        engine.send(Command::Solo(Vec::new()));
         *session = Session {
+            solo: Vec::new(),
             items: self
                 .inputs
                 .into_iter()

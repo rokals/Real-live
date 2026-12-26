@@ -305,20 +305,34 @@ Capture* rl_aja_play(const char* id, int width, int height, int num, int den, ch
     }
     card.AutoCirculateStop(c->channel);
     card.WaitForOutputVerticalInterrupt(c->channel, 2);
+    prepare_sound(c);
+    if (NTV2_IS_VALID_AUDIO_SYSTEM(c->audio)) {
+        if (sdi) {
+            card.SetSDIOutputAudioSystem(wanted, c->audio);
+            card.SetSDIOutputDS2AudioSystem(wanted, c->audio);
+        } else {
+            card.SetHDMIOutAudioRate(NTV2_AUDIO_48K);
+            card.SetHDMIOutAudioFormat(NTV2_AUDIO_FORMAT_LPCM);
+            card.SetHDMIOutAudioSource8Channel(NTV2_AudioChannel1_8, c->audio);
+        }
+    }
     // Peu d'images dans la carte : chacune ajoute du retard.
-    if (!card.AutoCirculateInitForOutput(c->channel, 4))
+    if (!card.AutoCirculateInitForOutput(c->channel, 4, c->audio))
         return fail(error, size, "la sortie n'a pas démarré"), shut(c), nullptr;
     return c;
 }
 
+// `sound` : le son de cette image, voies entrelacées, `heard` octets.
 // 1 : image prise. 0 : sautée, la carte est pleine. -1 : la carte ne répond plus.
-int rl_aja_write(Capture* c, const unsigned char* from, int size) {
+int rl_aja_write(Capture* c, const unsigned char* from, int size, const int* sound, int heard) {
     AUTOCIRCULATE_STATUS status;
     for (int attempt = 0; attempt < 2; attempt++) {
         if (!c->card.AutoCirculateGetStatus(c->channel, status)) return -1;
         if (status.CanAcceptMoreOutputFrames()) {
             AUTOCIRCULATE_TRANSFER transfer;
             transfer.SetVideoBuffer(reinterpret_cast<ULWord*>(const_cast<unsigned char*>(from)), ULWord(size));
+            if (heard > 0 && NTV2_IS_VALID_AUDIO_SYSTEM(c->audio))
+                transfer.SetAudioBuffer(reinterpret_cast<ULWord*>(const_cast<int*>(sound)), ULWord(heard));
             if (!c->card.AutoCirculateTransfer(c->channel, transfer)) return -1;
             // Une image d'avance avant de partir, sinon la première manque.
             if (++c->queued == 2) c->running = c->card.AutoCirculateStart(c->channel);

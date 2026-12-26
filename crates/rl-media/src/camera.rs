@@ -211,7 +211,7 @@ mod system {
             assert_eq!(size_of::<Header>(), 80);
             let mut camera = Camera::new();
             let red: Vec<u8> = [255, 0, 0, 255].repeat(64 * 36);
-            let shot = Shot { data: &red, width: 64, height: 36, stride: 256, rate: (50, 1) };
+            let shot = Shot { data: &red, width: 64, height: 36, stride: 256, rate: (50, 1), sound: &[] };
             for _ in 0..4 {
                 camera.send(shot).unwrap();
             }
