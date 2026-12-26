@@ -9,6 +9,17 @@ const BLOCK: usize = 960;
 
 struct Server(Child);
 
+impl Server {
+    /// Il s'arrête de lui-même quand nous raccrochons ; son fichier est alors complet.
+    fn finish(mut self) {
+        let t = Instant::now();
+        while self.0.try_wait().unwrap().is_none() {
+            assert!(t.elapsed() < Duration::from_secs(15), "le serveur attend encore la suite");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -110,7 +121,7 @@ fn a_lost_platform_comes_back_without_disturbing_the_other() {
     let file = |n: &str| dir.path().join(n);
     let first = "rtmp://127.0.0.1:23481/live/etage/cle";
     let Some(a) = server(first, &file("a.ts")) else { return eprintln!("ffmpeg absent : test ignoré") };
-    let _b = server("rtmp://127.0.0.1:23482/live/autre", &file("b.ts")).unwrap();
+    let b = server("rtmp://127.0.0.1:23482/live/autre", &file("b.ts")).unwrap();
     let to = [
         Address::rtmp(1, "rtmp://127.0.0.1:23481/live/etage", "cle"),
         Address::rtmp(2, "rtmp://127.0.0.1:23482/live", "autre"),
@@ -121,7 +132,7 @@ fn a_lost_platform_comes_back_without_disturbing_the_other() {
     assert!(status.iter().all(|l| l.kilobits > 20 && l.drops == 0), "{status:?}");
     drop(a);
     show.until("coupure", |s| matches!(&s[0].state, LinkState::Retrying(..)));
-    let _a = server(first, &file("c.ts")).unwrap();
+    let a = server(first, &file("c.ts")).unwrap();
     show.until("retour", |s| live(&s[0], 3));
     let status = show.cast.status();
     assert_eq!((status[0].drops, status[1].drops, status[1].skipped), (1, 0, 0), "{status:?}");
@@ -131,7 +142,8 @@ fn a_lost_platform_comes_back_without_disturbing_the_other() {
     show.until("la dernière", |s| s.len() == 1 && live(&s[0], 8));
     drop(show);
     farewell();
-    std::thread::sleep(Duration::from_millis(500));
+    a.finish();
+    b.finish();
     check(&file("a.ts"), 50);
     check(&file("b.ts"), 350);
     check(&file("c.ts"), 100);
@@ -144,7 +156,7 @@ fn srt_calls_or_waits() {
     let file = |n: &str| dir.path().join(n);
     let options = |list: &[(&str, &str)]| list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let secret = "passphrase=motdepasse&latency=200000";
-    let Some(_a) = server(&format!("srt://127.0.0.1:23483?mode=listener&{secret}"), &file("a.ts")) else {
+    let Some(a) = server(&format!("srt://127.0.0.1:23483?mode=listener&{secret}"), &file("a.ts")) else {
         return;
     };
     let calls = [("mode", "caller"), ("passphrase", "motdepasse"), ("latency", "200000")];
@@ -155,11 +167,12 @@ fn srt_calls_or_waits() {
     show.until("appel", |s| live(&s[0], 1));
     // Personne n'est encore venu : on attend, ce n'est pas une panne.
     assert_eq!(show.cast.status()[1].state, LinkState::Connecting);
-    let _b = server("srt://127.0.0.1:23484", &file("b.ts")).unwrap();
+    let b = server("srt://127.0.0.1:23484", &file("b.ts")).unwrap();
     show.until("les deux", |s| s.iter().all(|l| live(l, 3)));
     drop(show);
     farewell();
-    std::thread::sleep(Duration::from_millis(500));
+    a.finish();
+    b.finish();
     check(&file("a.ts"), 100);
     check(&file("b.ts"), 80);
 }
