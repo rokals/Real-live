@@ -7,7 +7,7 @@ mod device;
 mod meter;
 
 pub use bridge::Bridge;
-pub use device::{Device, Speaker, SpeakerState, speakers};
+pub use device::{Channels, Device, Microphone, Speaker, SpeakerState, channels, microphones, speakers};
 pub use meter::{Declick, Level, Meter};
 
 pub const RATE: u32 = 48_000;

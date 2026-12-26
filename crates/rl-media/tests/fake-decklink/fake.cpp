@@ -164,6 +164,20 @@ struct Playout : IDeckLinkOutput {
     HRESULT GetFrameCompletionReferenceTimestamp(IDeckLinkVideoFrame*, BMDTimeScale, BMDTimeValue*) override { return E_NOTIMPL; }
 };
 
+// 40 ms de son. Chaque voie a sa valeur : 1/16, 2/16, 3/16…
+struct Sound : IDeckLinkAudioInputPacket {
+    REFCOUNTED NO_QUERY
+    std::vector<int32_t> data;
+    long frames = 1920;
+    explicit Sound(int channels) {
+        for (long n = 0; n < frames; n++)
+            for (int c = 0; c < channels; c++) data.push_back((c + 1) << 27);
+    }
+    long GetSampleFrameCount() override { return frames; }
+    HRESULT GetBytes(void** b) override { *b = data.data(); return S_OK; }
+    HRESULT GetPacketTime(BMDTimeValue*, BMDTimeScale) override { return S_OK; }
+};
+
 struct Card : IDeckLink, IDeckLinkInput, IDeckLinkProfileAttributes {
     REFCOUNTED
     bool capture;
@@ -208,7 +222,12 @@ struct Card : IDeckLink, IDeckLinkInput, IDeckLinkProfileAttributes {
     HRESULT DisableVideoInput() override { return S_OK; }
     HRESULT GetAvailableVideoFrameCount(uint32_t* n) override { *n = 0; return S_OK; }
     HRESULT SetVideoInputFrameMemoryAllocator(IDeckLinkMemoryAllocator*) override { return S_OK; }
-    HRESULT EnableAudioInput(BMDAudioSampleRate, BMDAudioSampleType, uint32_t) override { return S_OK; }
+    // Une petite carte : huit voies au plus.
+    std::atomic<int> voices{0};
+    HRESULT EnableAudioInput(BMDAudioSampleRate r, BMDAudioSampleType t, uint32_t n) override {
+        if (r != bmdAudioSampleRate48kHz || t != bmdAudioSampleType32bitInteger || n > 8) return E_INVALIDARG;
+        voices = n; return S_OK;
+    }
     HRESULT DisableAudioInput() override { return S_OK; }
     HRESULT GetAvailableAudioSampleFrameCount(uint32_t* n) override { *n = 0; return S_OK; }
     HRESULT StartStreams() override {
@@ -216,6 +235,7 @@ struct Card : IDeckLink, IDeckLinkInput, IDeckLinkProfileAttributes {
         worker = std::thread([this] {
             Picture* none = new Picture(false);
             Picture* image = new Picture(true);
+            Sound* sound = new Sound(voices);
             for (int i = 0; running; i++) {
                 if (i == 5) {
                     Mode* m = new Mode(bmdModeHD1080i50);
@@ -224,11 +244,12 @@ struct Card : IDeckLink, IDeckLinkInput, IDeckLinkProfileAttributes {
                 }
                 // Les images ne sont bonnes que si le nouveau format a été appliqué.
                 bool ok = restarts > 0 && mode == bmdModeHD1080i50;
-                callback->VideoInputFrameArrived(ok ? image : none, nullptr);
+                callback->VideoInputFrameArrived(ok ? image : none, voices ? sound : nullptr);
                 std::this_thread::sleep_for(std::chrono::milliseconds(40));
             }
             none->Release();
             image->Release();
+            sound->Release();
         });
         return S_OK;
     }

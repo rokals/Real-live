@@ -27,6 +27,8 @@ struct Capture {
     bool running = false;
     bool output = false;
     int queued = 0;
+    NTV2AudioSystem audio = NTV2_AUDIOSYSTEM_INVALID;
+    ULWord voices = 0;
 };
 
 std::string serial(CNTV2Card& card) {
@@ -78,6 +80,19 @@ bool reserve(Capture* c) {
     }
     if (c->multi) card.SetMultiFormatMode(true);
     return true;
+}
+
+// Prépare le moteur son de la carte pour ce canal ; sans lui, l'image passe quand même.
+void prepare_sound(Capture* c) {
+    CNTV2Card& card(c->card);
+    const int systems = int(card.features().GetNumAudioSystems());
+    if (systems < 1) return;
+    c->audio = systems > 1 && int(c->channel) < systems ? NTV2ChannelToAudioSystem(c->channel) : NTV2_AUDIOSYSTEM_1;
+    c->voices = card.features().GetMaxAudioChannels() >= 16 ? 16 : 8;
+    card.SetNumberAudioChannels(c->voices, c->audio);
+    card.SetAudioRate(NTV2_AUDIO_48K, c->audio);
+    card.SetAudioBufferSize(NTV2_AUDIO_BUFFER_BIG, c->audio);
+    card.SetAudioLoopBack(NTV2_AUDIO_LOOPBACK_OFF, c->audio);
 }
 
 }  // namespace
@@ -163,8 +178,13 @@ Capture* rl_aja_open(const char* id, int* silent, char* error, int size) {
     if (!routed) return fail(error, size, "liaison interne refusée par la carte"), shut(c), nullptr;
 
     card.AutoCirculateStop(c->channel);
+    prepare_sound(c);
+    if (NTV2_IS_VALID_AUDIO_SYSTEM(c->audio)
+        && !card.SetAudioSystemInputSource(c->audio, NTV2InputSourceToAudioSource(c->source),
+                                           NTV2InputSourceToEmbeddedAudioInput(c->source)))
+        c->audio = NTV2_AUDIOSYSTEM_INVALID;
     // Peu d'images dans la carte : chacune ajoute du retard.
-    if (!card.AutoCirculateInitForInput(c->channel, 4) || !card.AutoCirculateStart(c->channel))
+    if (!card.AutoCirculateInitForInput(c->channel, 4, c->audio) || !card.AutoCirculateStart(c->channel))
         return fail(error, size, "la capture n'a pas démarré"), shut(c), nullptr;
     c->running = true;
     return c;
@@ -185,17 +205,24 @@ void rl_aja_info(Capture* c, Info* out) {
 }
 
 // 1 : une image copiée. 0 : rien de neuf. -1 : signal changé ou perdu, à rouvrir.
-int rl_aja_read(Capture* c, unsigned char* to, int size) {
+// `sound` reçoit le son de cette image, `*heard` octets.
+int rl_aja_read(Capture* c, unsigned char* to, int size, int* sound, int room, int* heard) {
+    *heard = 0;
     AUTOCIRCULATE_STATUS status;
     if (!c->card.AutoCirculateGetStatus(c->channel, status)) return -1;
     if (status.IsRunning() && status.HasAvailableInputFrame()) {
         AUTOCIRCULATE_TRANSFER transfer;
         transfer.SetVideoBuffer(reinterpret_cast<ULWord*>(to), ULWord(size));
-        return c->card.AutoCirculateTransfer(c->channel, transfer) ? 1 : -1;
+        if (status.WithAudio()) transfer.SetAudioBuffer(reinterpret_cast<ULWord*>(sound), ULWord(room));
+        if (!c->card.AutoCirculateTransfer(c->channel, transfer)) return -1;
+        if (status.WithAudio()) *heard = int(transfer.GetCapturedAudioByteCount());
+        return 1;
     }
     c->card.WaitForInputVerticalInterrupt(c->channel);
     return c->card.GetInputVideoFormat(c->source) == c->format ? 0 : -1;
 }
+
+int rl_aja_voices(Capture* c) { return int(c->voices); }
 
 void rl_aja_close(Capture* c) { shut(c); }
 

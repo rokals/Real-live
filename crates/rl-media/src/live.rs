@@ -1,11 +1,12 @@
 //! Sources en direct : on montre l'image la plus fraîche, on n'attend jamais.
-use crate::capture::{self, CaptureSpec};
+use crate::capture::{self, CaptureSpec, Driver};
 use crate::convert::Converter;
 use crate::deinterlace::{Deinterlacer, is_interlaced};
 use crate::frame::VideoFrame;
 use ffmpeg_next::{Rational, frame};
+use rl_audio::{Bridge, Channels, Frame, Microphone, RATE, SpeakerState};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -48,6 +49,49 @@ struct State {
     window: (Instant, u32),
 }
 
+/// Avance gardée sur le son intégré d'une source, en secondes.
+const SOUND_AHEAD: f64 = 0.02;
+
+/// Point d'arrivée du son intégré d'une source, depuis n'importe quel fil.
+#[derive(Clone)]
+pub(crate) struct Ear(Arc<EarState>);
+
+struct EarState {
+    bridge: Bridge,
+    rate: AtomicU32,
+    heard: AtomicBool,
+    channels: Channels,
+}
+
+impl Ear {
+    fn new(channels: Channels) -> Self {
+        let bridge = Bridge::new(SOUND_AHEAD);
+        Self(Arc::new(EarState {
+            bridge,
+            rate: AtomicU32::new(RATE),
+            heard: AtomicBool::new(false),
+            channels,
+        }))
+    }
+
+    pub fn push(&self, rate: u32, frames: &[Frame]) {
+        if rate == 0 || frames.is_empty() {
+            return;
+        }
+        if self.0.rate.swap(rate, Relaxed) != rate {
+            self.0.bridge.set_rates(rate, RATE);
+        }
+        self.0.bridge.push(frames);
+        self.0.heard.store(true, Relaxed);
+    }
+
+    /// `value(échantillon, voie)`, pour les sources à plusieurs voies.
+    pub fn pick(&self, rate: u32, frames: usize, channels: usize, value: impl Fn(usize, usize) -> f32) {
+        let block: Vec<_> = (0..frames).map(|n| self.0.channels.pick(channels, |c| value(n, c))).collect();
+        self.push(rate, &block);
+    }
+}
+
 /// Point d'arrivée des images d'un appareil, quel que soit son pilote.
 pub(crate) struct Sink {
     state: Mutex<State>,
@@ -55,6 +99,8 @@ pub(crate) struct Sink {
     program: AtomicBool,
     preview: AtomicBool,
     only_changes: AtomicBool,
+    only_sound: AtomicBool,
+    pub ear: Ear,
 }
 
 impl Sink {
@@ -70,6 +116,12 @@ impl Sink {
     /// La source n'envoie une image que lorsqu'elle change : son silence est normal.
     pub fn only_changes(&self) {
         self.only_changes.store(true, Relaxed);
+    }
+
+    /// Aucune image ne viendra jamais : c'est une radio, pas une caméra.
+    pub fn only_sound(&self) {
+        self.only_sound.store(true, Relaxed);
+        self.signal(Signal::Live);
     }
 
     pub fn signal(&self, signal: Signal) {
@@ -157,6 +209,10 @@ impl<'a> Intake<'a> {
 /// Entrée en direct. L'appareil est lu sur son propre fil.
 pub struct Live {
     sink: Arc<Sink>,
+    /// Carte son qui accompagne l'image, ou qui est toute la source.
+    card: Option<Microphone>,
+    /// Il n'y a que la carte son.
+    alone: bool,
 }
 
 impl Live {
@@ -180,13 +236,20 @@ impl Live {
             program: AtomicBool::new(false),
             preview: AtomicBool::new(false),
             only_changes: AtomicBool::new(false),
+            only_sound: AtomicBool::new(false),
+            ear: Ear::new(spec.channels),
         });
+        if spec.driver == Driver::Sound {
+            let card = Some(Microphone::open(spec.id, spec.channels));
+            return Self { sink, card, alone: true };
+        }
+        let card = spec.sound.as_ref().map(|s| Microphone::open(s.id.clone(), spec.channels));
         let worker = sink.clone();
         let spawned = std::thread::Builder::new().name("capture".into()).spawn(move || run(&spec, &worker));
         if let Err(e) = spawned {
             sink.signal(Signal::Lost(e.to_string()));
         }
-        Self { sink }
+        Self { sink, card, alone: false }
     }
 
     /// Image suivante à montrer, s'il y en a une nouvelle.
@@ -201,6 +264,25 @@ impl Live {
         s.queue.pop_front()
     }
 
+    /// Son du moment. Rend faux si la source n'en a pas.
+    pub fn sound(&self, out: &mut [Frame]) -> bool {
+        match &self.card {
+            Some(c) => c.pull(out),
+            None if self.sink.ear.0.heard.load(Relaxed) => self.sink.ear.0.bridge.pull(out),
+            None => return false,
+        }
+        true
+    }
+
+    pub fn has_sound(&self) -> bool {
+        self.card.is_some() || self.sink.ear.0.heard.load(Relaxed)
+    }
+
+    /// Faux pour un micro ou une radio.
+    pub fn has_picture(&self) -> bool {
+        !self.alone && !self.sink.only_sound.load(Relaxed)
+    }
+
     /// Prévient la source, si elle sait l'afficher (voyant d'une caméra NDI).
     pub fn set_tally(&self, program: bool, preview: bool) {
         self.sink.program.store(program, Relaxed);
@@ -208,7 +290,15 @@ impl Live {
     }
 
     pub fn status(&self) -> LiveStatus {
-        self.sink.state.lock().unwrap().status.clone()
+        let mut status = self.sink.state.lock().unwrap().status.clone();
+        if let (true, Some(card)) = (self.alone, &self.card) {
+            status.signal = match card.state() {
+                SpeakerState::Opening => Signal::Connecting,
+                SpeakerState::Playing(_) => Signal::Live,
+                SpeakerState::Failed(e) => Signal::Lost(e),
+            };
+        }
+        status
     }
 }
 

@@ -40,7 +40,10 @@ fn page_is_transparent_recovers_and_leaves_nothing_behind() {
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mode = CaptureMode { width: 640, height: 360, fps: 60.0, format: "page".into(), compressed: false };
     let id = format!("http://127.0.0.1:{port}/?jeton=secret");
-    let mut live = Live::open(CaptureSpec { driver: Driver::Web, id, name: "page".into(), mode: Some(mode) });
+    let mut live = Live::open(CaptureSpec {
+        mode: Some(mode),
+        ..CaptureDevice { driver: Driver::Web, id, name: "page".into() }.into()
+    });
     let wait = |live: &mut Live, what: &str, ok: &dyn Fn(&mut Live) -> bool| {
         let t = Instant::now();
         while !ok(live) {

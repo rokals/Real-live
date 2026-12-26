@@ -220,9 +220,13 @@ fn tile(
             p.text(at.center(), egui::Align2::CENTER_CENTER, n + 1, font, theme::TEXT);
         }
     }
+    if !input.picture {
+        let area = Rect::from_center_size(top.center(), vec2(56.0, 40.0));
+        icons::draw(ui.painter(), area, Icon::Sound, theme::MUTED);
+    }
     if let Some(live) = &input.live {
         let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
-        live_footer(ui, input.id, live, bottom);
+        live_footer(ui, input, live, bottom);
     }
     if let Some(list) = &input.list {
         let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
@@ -231,10 +235,6 @@ fn tile(
     if let Some(media) = &input.media {
         let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
         footer(ui, engine, input.id, media, bottom);
-        if media.info.as_ref().is_some_and(|i| i.kind == MediaKind::Audio) {
-            let area = Rect::from_center_size(top.center(), vec2(56.0, 40.0));
-            icons::draw(ui.painter(), area, Icon::Sound, theme::MUTED);
-        }
         if let Some(info) = media.info.as_ref().filter(|i| i.kind == MediaKind::Video) {
             response.clone().on_hover_text(format!(
                 "{}×{} · {:.2} {} · {} · {}",
@@ -332,9 +332,9 @@ fn list_footer(ui: &mut egui::Ui, engine: &Engine, id: InputId, list: &ListStatu
 }
 
 /// Pied d'une source en direct : le signal, ou ce qui cloche.
-fn live_footer(ui: &mut egui::Ui, id: InputId, live: &LiveStatus, rect: Rect) {
-    let mut ui =
-        ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 2.0))).id_salt((id, "live")));
+fn live_footer(ui: &mut egui::Ui, input: &InputInfo, live: &LiveStatus, rect: Rect) {
+    let mut ui = ui
+        .new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 2.0))).id_salt((input.id, "live")));
     let (color, text, detail) = match &live.signal {
         Signal::Connecting => (theme::MUTED, t("Connexion…", "Connecting…").to_string(), String::new()),
         Signal::Silent => (
@@ -348,8 +348,10 @@ fn live_footer(ui: &mut egui::Ui, id: InputId, live: &LiveStatus, rect: Rect) {
         }
         Signal::Live => (
             theme::PREVIEW,
+            if !input.picture {
+                t("Son en direct", "Live sound").to_string()
             // Une page immobile n'a pas de cadence.
-            if live.fps == 0.0 {
+            } else if live.fps == 0.0 {
                 format!("{}×{}", live.width, live.height)
             } else {
                 format!("{}×{}  {:.1} {}", live.width, live.height, live.fps, t("i/s", "fps"))

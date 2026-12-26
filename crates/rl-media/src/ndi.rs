@@ -60,6 +60,19 @@ struct Video {
 }
 
 #[repr(C)]
+struct Audio {
+    rate: c_int,
+    channels: c_int,
+    samples: c_int,
+    timecode: i64,
+    /// Une voie après l'autre.
+    data: *mut f32,
+    channel_stride: c_int,
+    metadata: *const c_char,
+    timestamp: i64,
+}
+
+#[repr(C)]
 struct SendOptions {
     name: *const c_char,
     groups: *const c_char,
@@ -74,6 +87,7 @@ const RGBX: u32 = u32::from_le_bytes(*b"RGBX");
 const COLOR_UYVY_BGRA: c_int = 1;
 const BANDWIDTH_HIGHEST: c_int = 100;
 const FRAME_VIDEO: c_int = 1;
+const FRAME_AUDIO: c_int = 2;
 const FRAME_ERROR: c_int = 4;
 const UYVY: u32 = u32::from_le_bytes(*b"UYVY");
 const BGRA: u32 = u32::from_le_bytes(*b"BGRA");
@@ -84,7 +98,8 @@ struct Ndi {
     find_wait: unsafe extern "C" fn(Raw, u32) -> bool,
     receive_create: unsafe extern "C" fn(*const ReceiveOptions) -> Raw,
     receive_destroy: unsafe extern "C" fn(Raw),
-    capture: unsafe extern "C" fn(Raw, *mut Video, Raw, Raw, u32) -> c_int,
+    capture: unsafe extern "C" fn(Raw, *mut Video, *mut Audio, Raw, u32) -> c_int,
+    free_audio: unsafe extern "C" fn(Raw, *const Audio),
     free_video: unsafe extern "C" fn(Raw, *const Video),
     set_tally: unsafe extern "C" fn(Raw, *const Tally) -> bool,
     connections: unsafe extern "C" fn(Raw) -> c_int,
@@ -151,6 +166,7 @@ fn load() -> Option<Ndi> {
                 receive_create: function!("NDIlib_recv_create_v3"),
                 receive_destroy: function!("NDIlib_recv_destroy"),
                 capture: function!("NDIlib_recv_capture_v2"),
+                free_audio: function!("NDIlib_recv_free_audio_v2"),
                 free_video: function!("NDIlib_recv_free_video_v2"),
                 set_tally: function!("NDIlib_recv_set_tally"),
                 connections: function!("NDIlib_recv_get_no_connections"),
@@ -268,10 +284,11 @@ pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
             unsafe { (ndi.set_tally)(receiver.raw, &Tally { program: now.0, preview: now.1 }) };
         }
         let mut video = std::mem::MaybeUninit::<Video>::zeroed();
-        // SAFETY: NDI remplit `video` seulement s'il annonce une image, que
-        // l'on copie puis que l'on rend.
+        let mut audio = std::mem::MaybeUninit::<Audio>::zeroed();
+        // SAFETY: NDI remplit `video` ou `audio` selon ce qu'il annonce ; on
+        // copie, puis on rend.
         unsafe {
-            match (ndi.capture)(receiver.raw, video.as_mut_ptr(), ptr::null_mut(), ptr::null_mut(), 100) {
+            match (ndi.capture)(receiver.raw, video.as_mut_ptr(), audio.as_mut_ptr(), ptr::null_mut(), 100) {
                 FRAME_VIDEO => {
                     quiet = 0;
                     let v = video.assume_init_ref();
@@ -279,6 +296,12 @@ pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
                         intake.push(f);
                     }
                     (ndi.free_video)(receiver.raw, v);
+                }
+                FRAME_AUDIO => {
+                    quiet = 0;
+                    let a = audio.assume_init_ref();
+                    listen(a, sink);
+                    (ndi.free_audio)(receiver.raw, a);
                 }
                 FRAME_ERROR => return Err("liaison NDI perdue".into()),
                 _ => {
@@ -295,6 +318,19 @@ pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// # Safety
+/// `a` décrit un son encore détenu par NDI.
+unsafe fn listen(a: &Audio, sink: &Sink) {
+    let stride = a.channel_stride.max(0) as usize / size_of::<f32>();
+    let (channels, samples) = (a.channels.max(0) as usize, a.samples.max(0) as usize);
+    if a.data.is_null() || stride < samples || channels == 0 {
+        return;
+    }
+    // SAFETY: NDI garantit `channels` voies espacées de `stride` valeurs.
+    let data = unsafe { std::slice::from_raw_parts(a.data, stride * (channels - 1) + samples) };
+    sink.ear.pick(a.rate.max(0) as u32, samples, channels, |n, c| data[c * stride + n]);
 }
 
 /// # Safety

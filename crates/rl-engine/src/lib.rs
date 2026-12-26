@@ -19,8 +19,8 @@ pub use playlist::ListStatus;
 pub use rl_audio::{self as audio, Level, SpeakerState};
 pub use rl_core::{FrameRate, VideoFormat};
 pub use rl_media::{
-    self as media, CaptureDevice, CaptureMode, CaptureSpec, Destination, Driver, LiveStatus, MediaInfo,
-    MediaKind, Phase, Signal, Status,
+    self as media, CaptureDevice, CaptureMode, CaptureSpec, Channels, Destination, Driver, LiveStatus,
+    MediaInfo, MediaKind, Phase, Signal, Status,
 };
 pub use sender::{Sending, SendingStatus};
 pub use sound::SpeakerStatus;

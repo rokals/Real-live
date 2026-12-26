@@ -509,7 +509,9 @@ impl eframe::App for App {
         }
         self.outputs.panel(&ctx, &mut self.session, &snap);
         self.outputs.update(&ctx, frame, &self.engine, &mut self.session);
-        self.capture.show(&ctx, &self.engine, &mut self.session);
+        if self.capture.show(&ctx, &self.engine, &mut self.session) {
+            self.console.open(&ctx);
+        }
         self.updater.window(&ctx);
         if self.updater.take_restart() {
             self.leave(Leave::Restart, &snap);

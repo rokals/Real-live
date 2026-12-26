@@ -1,28 +1,33 @@
-//! Choix d'une source en direct : carte, webcam, NDI, écran, flux réseau
-//! ou page web.
+//! Choix d'une source en direct : carte, webcam, NDI, micro, écran, flux
+//! réseau ou page web.
 use crate::i18n::t;
 use crate::session::Session;
 use crate::theme;
 use crossbeam_channel::{Receiver, unbounded};
 use eframe::egui::{self, RichText};
-use rl_engine::{CaptureDevice, CaptureMode, CaptureSpec, Driver, Engine, InputId, Mix, SourceSpec, media};
+use rl_engine::{
+    CaptureDevice, CaptureMode, CaptureSpec, Channels, Driver, Engine, InputConfig, InputId, Mix, SourceSpec,
+    Strip, media,
+};
 
 /// Ce que propose la fenêtre.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Live {
     #[default]
     Device,
+    Sound,
     Screen,
     Network,
     Web,
 }
 
 impl Live {
-    pub const ALL: [Self; 4] = [Self::Device, Self::Screen, Self::Network, Self::Web];
+    pub const ALL: [Self; 5] = [Self::Device, Self::Sound, Self::Screen, Self::Network, Self::Web];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Device => t("Capture (carte, webcam, NDI)", "Capture (card, webcam, NDI)"),
+            Self::Sound => t("Micro, entrée son", "Microphone, sound input"),
             Self::Screen => t("Écran ou fenêtre", "Screen or window"),
             Self::Network => t("Flux réseau (SRT, RTMP, RTSP)", "Network stream (SRT, RTMP, RTSP)"),
             Self::Web => t("Page web", "Web page"),
@@ -31,6 +36,7 @@ impl Live {
 
     pub fn of(driver: Driver) -> Self {
         match driver {
+            Driver::Sound => Self::Sound,
             Driver::Screen => Self::Screen,
             Driver::Network => Self::Network,
             Driver::Web => Self::Web,
@@ -77,6 +83,15 @@ fn stream_name(url: &str) -> String {
     format!("{} {host}", scheme.to_uppercase()).trim().to_string()
 }
 
+fn channels_label(c: Channels) -> String {
+    let first = c.first + 1;
+    if c.mono {
+        format!("{first} · mono")
+    } else {
+        format!("{first}-{} · {}", first + 1, t("stéréo", "stereo"))
+    }
+}
+
 #[derive(Default)]
 pub struct CaptureDialog {
     open: bool,
@@ -90,9 +105,16 @@ pub struct CaptureDialog {
     chosen: Option<CaptureDevice>,
     modes: Vec<CaptureMode>,
     mode: Option<CaptureMode>,
+    /// Entrées son, pour accompagner une image qui n'en a pas.
+    microphones: Vec<CaptureDevice>,
+    sound: Option<CaptureDevice>,
+    /// Voies de la source choisie, et celles qu'on écoute.
+    voices: u16,
+    channels: Channels,
     // Interroger les pilotes peut prendre des secondes : toujours sur un autre fil.
     listing: Option<Receiver<Vec<CaptureDevice>>>,
-    probing: Option<Receiver<Vec<CaptureMode>>>,
+    probing: Option<Receiver<(Vec<CaptureMode>, u16)>>,
+    hearing: Option<Receiver<Vec<CaptureDevice>>>,
 }
 
 fn background<T: Send + 'static>(
@@ -119,27 +141,39 @@ impl CaptureDialog {
             size,
             replacing: replacing.map(|r| r.0),
             url: url.unwrap_or_default(),
+            sound: old.and_then(|o| o.sound.clone()),
+            channels: old.map(|o| o.channels).unwrap_or_default(),
             ..Default::default()
         };
         self.listing = match kind {
             Live::Device => background(ctx, media::devices),
             Live::Screen => background(ctx, media::screens),
+            Live::Sound => background(ctx, media::microphones),
             Live::Network | Live::Web => None,
         };
+        if matches!(kind, Live::Device | Live::Screen) {
+            self.hearing = background(ctx, media::microphones);
+        }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, engine: &Engine, session: &mut Session) {
+    /// Rend vrai si une entrée son vient d'être ajoutée.
+    pub fn show(&mut self, ctx: &egui::Context, engine: &Engine, session: &mut Session) -> bool {
         if !self.open {
-            return;
+            return false;
         }
         if let Some(list) = self.listing.as_ref().and_then(|r| r.try_recv().ok()) {
             (self.devices, self.listing) = (list, None);
         }
-        if let Some(modes) = self.probing.as_ref().and_then(|r| r.try_recv().ok()) {
-            (self.modes, self.probing) = (modes, None);
+        if let Some((modes, voices)) = self.probing.as_ref().and_then(|r| r.try_recv().ok()) {
+            (self.modes, self.voices, self.probing) = (modes, voices, None);
+        }
+        if let Some(list) = self.hearing.as_ref().and_then(|r| r.try_recv().ok()) {
+            (self.microphones, self.hearing) = (list, None);
+            self.guess_sound();
         }
         let mut open = true;
         let mut done = false;
+        let mut sound = false;
         egui::Window::new(self.kind.label())
             .id(egui::Id::unique("live source"))
             .open(&mut open)
@@ -154,15 +188,18 @@ impl CaptureDialog {
                     _ => self.device_list(ui, session),
                 }
                 if self.chosen.is_some() {
-                    if self.kind == Live::Device {
+                    if self.kind != Live::Network && self.kind != Live::Web {
                         ui.separator();
+                    }
+                    if self.kind == Live::Device {
                         self.mode_list(ui);
                     }
+                    self.sound_choice(ui);
                     ui.add_space(6.0);
                     let label =
                         if self.replacing.is_some() { t("Appliquer", "Apply") } else { t("Ajouter", "Add") };
                     if ui.button(RichText::new(label).strong()).clicked() {
-                        self.confirm(engine, session);
+                        sound = self.confirm(engine, session);
                         done = true;
                     }
                 }
@@ -171,6 +208,7 @@ impl CaptureDialog {
                 }
             });
         self.open = open && !done;
+        sound
     }
 
     fn page(&mut self, ui: &mut egui::Ui) {
@@ -251,14 +289,19 @@ impl CaptureDialog {
         ui.horizontal(|ui| {
             ui.label(match self.kind {
                 Live::Screen => t("Écrans et fenêtres ouvertes", "Screens and open windows"),
+                Live::Sound => t("Entrées son", "Sound inputs"),
                 _ => t("Appareils et sources réseau", "Devices and network sources"),
             });
             let busy = self.listing.is_some();
             if ui.add_enabled(!busy, egui::Button::new(t("Actualiser", "Refresh"))).clicked() {
-                self.listing = background(ui.ctx(), media::devices);
-                if self.kind == Live::Screen {
-                    self.listing = background(ui.ctx(), media::screens);
-                }
+                self.listing = background(
+                    ui.ctx(),
+                    match self.kind {
+                        Live::Screen => media::screens,
+                        Live::Sound => media::microphones,
+                        _ => media::devices,
+                    },
+                );
                 (self.devices, self.chosen) = (Vec::new(), None);
             }
             if busy {
@@ -285,6 +328,8 @@ impl CaptureDialog {
             // Un appareil ne s'ouvre qu'une fois ; son image, elle, sert partout.
             let user = session.items.iter().find(|i| {
                 Some(i.id) != self.replacing
+                    // Une carte son s'écoute à plusieurs : une entrée par micro.
+                    && d.driver != Driver::Sound
                     && matches!(&i.spec, SourceSpec::Capture(c) if c.driver == d.driver && c.id == d.id)
             });
             let on = self.chosen.as_ref() == Some(&d);
@@ -296,10 +341,15 @@ impl CaptureDialog {
             }));
             if r.clicked() {
                 let device = d.clone();
-                if self.kind == Live::Device {
-                    self.probing = background(ui.ctx(), move || media::modes(&device));
+                if self.kind != Live::Screen {
+                    self.probing =
+                        background(ui.ctx(), move || (media::modes(&device), media::channels(&device)));
                 }
-                (self.modes, self.mode, self.chosen) = (Vec::new(), None, Some(d));
+                (self.modes, self.mode, self.voices, self.chosen) = (Vec::new(), None, 0, Some(d));
+                if self.replacing.is_none() {
+                    (self.sound, self.channels) = (None, Channels::default());
+                }
+                self.guess_sound();
             }
         }
     }
@@ -349,21 +399,93 @@ impl CaptureDialog {
         });
     }
 
-    fn confirm(&mut self, engine: &Engine, session: &mut Session) {
-        let Some(device) = self.chosen.take() else { return };
+    /// Une clé USB HDMI ou une webcam a son propre micro, qui porte son nom.
+    fn guess_sound(&mut self) {
+        let Some(d) = self.chosen.as_ref().filter(|d| d.driver == Driver::System) else { return };
+        if self.sound.is_none() && self.replacing.is_none() {
+            let name = d.name.to_lowercase();
+            self.sound = self.microphones.iter().find(|m| m.name.to_lowercase().contains(&name)).cloned();
+        }
+    }
+
+    /// Son d'accompagnement, et voies à écouter quand il y en a plusieurs.
+    fn sound_choice(&mut self, ui: &mut egui::Ui) {
+        let Some(device) = &self.chosen else { return };
+        if matches!(device.driver, Driver::System | Driver::Screen) {
+            ui.horizontal(|ui| {
+                ui.label(t("Son", "Sound"));
+                let none = t("Aucun", "None");
+                let text = self.sound.as_ref().map_or(none, |s| &s.name).to_string();
+                egui::ComboBox::from_id_salt("capture sound")
+                    .width(320.0)
+                    .truncate()
+                    .selected_text(text)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.sound, None, none);
+                        for m in &self.microphones {
+                            ui.selectable_value(&mut self.sound, Some(m.clone()), &m.name);
+                        }
+                    });
+                if self.hearing.is_some() {
+                    ui.spinner();
+                }
+            });
+        }
+        if self.voices > 1 {
+            ui.horizontal(|ui| {
+                ui.label(t("Voies", "Channels"));
+                egui::ComboBox::from_id_salt("capture channels")
+                    .width(180.0)
+                    .selected_text(channels_label(self.channels))
+                    .show_ui(ui, |ui| {
+                        for mono in [false, true] {
+                            for first in (0..self.voices).step_by(if mono { 1 } else { 2 }) {
+                                let c = Channels { first, mono };
+                                ui.selectable_value(&mut self.channels, c, channels_label(c));
+                            }
+                        }
+                    });
+            });
+        }
+        if self.kind == Live::Sound && self.replacing.is_none() {
+            ui.colored_label(
+                theme::MUTED,
+                t(
+                    "Ajouté sans être à l'antenne : appuie sur ON dans la console pour l'envoyer.",
+                    "Added off air: press ON in the sound panel to send it.",
+                ),
+            );
+        }
+    }
+
+    fn confirm(&mut self, engine: &Engine, session: &mut Session) -> bool {
+        let Some(device) = self.chosen.take() else { return false };
+        let alone = device.driver == Driver::Sound;
         if self.kind == Live::Web {
             let (width, height) = self.size;
             self.mode =
                 Some(CaptureMode { width, height, fps: 60.0, format: "page".into(), compressed: false });
         }
-        let spec = SourceSpec::Capture(CaptureSpec { mode: self.mode.take(), ..device.into() });
+        let spec = SourceSpec::Capture(CaptureSpec {
+            mode: self.mode.take(),
+            sound: self.sound.take(),
+            channels: self.channels,
+            ..device.into()
+        });
         match self.replacing {
             Some(id) => session.replace(engine, id, spec),
             None => {
                 let id = session.add(engine, spec);
+                if alone {
+                    // Un micro ouvert sans prévenir sifflerait dans les enceintes.
+                    let sound = Strip { follow: false, sends: [false; 2], ..Default::default() };
+                    session.configure(engine, id, InputConfig { sound, ..Default::default() });
+                    return true;
+                }
                 session.mix(engine, Mix::Preview(Some(id)));
             }
         }
+        false
     }
 }
 

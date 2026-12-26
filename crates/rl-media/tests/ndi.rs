@@ -4,6 +4,21 @@ use rl_media::*;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// Écoute à la vraie cadence jusqu'à entendre ces valeurs, stables sur tout un bloc.
+fn hear(live: &mut Live, wanted: [f32; 2]) {
+    let t = Instant::now();
+    loop {
+        live.advance();
+        let mut block = [[9.0; 2]; 960];
+        let near = |f: &[f32; 2]| f.iter().zip(wanted).all(|(v, w)| (v - w).abs() < 0.003);
+        if live.sound(&mut block) && block.iter().all(near) {
+            return;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?} au lieu de {wanted:?}", block[900]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn receives_alpha_and_sends_tally() {
     let dir = tempfile::tempdir().unwrap();
@@ -43,6 +58,7 @@ fn receives_alpha_and_sends_tally() {
     assert_eq!((s.width, s.height), (640, 480));
     // La source annonce du 16/9 malgré ses 640×480 pixels.
     assert!((s.aspect - 16.0 / 9.0).abs() < 0.01, "{s:?}");
+    hear(&mut live, [0.3, 0.6]);
     live.set_tally(true, false);
     color(&mut live, [0, 255, 0, 128]);
 }

@@ -54,7 +54,15 @@ mod native {
         fn rl_aja_open(id: *const c_char, silent: *mut c_int, error: *mut c_char, size: c_int)
         -> *mut c_void;
         fn rl_aja_info(capture: *mut c_void, out: *mut Info);
-        fn rl_aja_read(capture: *mut c_void, to: *mut u8, size: c_int) -> c_int;
+        fn rl_aja_read(
+            capture: *mut c_void,
+            to: *mut u8,
+            size: c_int,
+            sound: *mut i32,
+            room: c_int,
+            heard: *mut c_int,
+        ) -> c_int;
+        fn rl_aja_voices(capture: *mut c_void) -> c_int;
         fn rl_aja_close(capture: *mut c_void);
         fn rl_aja_outputs(
             found: extern "C" fn(*mut c_void, *const c_char, *const c_char),
@@ -99,7 +107,10 @@ mod native {
         list
     }
 
-    pub struct Capture(*mut c_void);
+    pub struct Capture(*mut c_void, Vec<i32>);
+
+    /// Son d'une image : 16 voies, 67 ms au pire, arrondi au large.
+    const SOUND: usize = 64 * 1024;
 
     // SAFETY: un seul fil à la fois s'en sert, ce que garantit `&mut`.
     unsafe impl Send for Capture {}
@@ -113,7 +124,7 @@ mod native {
             unsafe {
                 let c = rl_aja_open(id.as_ptr(), &mut silent, error.as_mut_ptr(), error.len() as c_int);
                 match (c.is_null(), silent) {
-                    (false, _) => Ok(Self(c)),
+                    (false, _) => Ok(Self(c, vec![0; SOUND])),
                     (true, 0) => {
                         Err(OpenError::Failed(CStr::from_ptr(error.as_ptr()).to_string_lossy().into_owned()))
                     }
@@ -129,11 +140,27 @@ mod native {
             info
         }
 
-        /// `to` doit faire exactement `info().bytes()`.
-        pub fn read(&mut self, to: &mut [u8]) -> Read {
-            // SAFETY: le tampon et sa taille vont ensemble.
-            match unsafe { rl_aja_read(self.0, to.as_mut_ptr(), to.len() as c_int) } {
-                1 => Read::Frame,
+        /// Voies entrelacées dans le son.
+        pub fn voices(&self) -> usize {
+            // SAFETY: capture ouverte.
+            unsafe { rl_aja_voices(self.0) }.max(0) as usize
+        }
+
+        /// `to` doit faire exactement `info().bytes()`. `sound` reçoit le son de l'image,
+        /// en 48 kHz et 32 bits.
+        pub fn read(&mut self, to: &mut [u8], sound: impl FnOnce(&[i32])) -> Read {
+            let mut heard = 0;
+            let room = (self.1.len() * 4) as c_int;
+            // SAFETY: chaque tampon et sa taille vont ensemble.
+            let r = unsafe {
+                let to = (to.as_mut_ptr(), to.len() as c_int);
+                rl_aja_read(self.0, to.0, to.1, self.1.as_mut_ptr(), room, &mut heard)
+            };
+            match r {
+                1 => {
+                    sound(&self.1[..(heard.max(0) as usize / 4).min(self.1.len())]);
+                    Read::Frame
+                }
                 0 => Read::Nothing,
                 _ => Read::Changed,
             }
@@ -235,7 +262,11 @@ mod native {
             Info::default()
         }
 
-        pub fn read(&mut self, _: &mut [u8]) -> Read {
+        pub fn voices(&self) -> usize {
+            0
+        }
+
+        pub fn read(&mut self, _: &mut [u8], _: impl FnOnce(&[i32])) -> Read {
             Read::Changed
         }
     }

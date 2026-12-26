@@ -17,12 +17,13 @@ mod screen;
 mod sound;
 mod web;
 
-pub use capture::{CaptureDevice, CaptureMode, CaptureSpec, Driver, devices, modes};
+pub use capture::{CaptureDevice, CaptureMode, CaptureSpec, Driver, channels, devices, microphones, modes};
 pub use frame::VideoFrame;
 pub use live::{Live, LiveStatus, Signal};
 pub use ndi::available as ndi_available;
 pub use output::{Destination, Output, Shot, destinations, open as open_output};
 pub use player::{MediaInfo, MediaKind, Phase, Player, Status};
+pub use rl_audio::Channels;
 pub use screen::screens;
 pub use web::browser;
 

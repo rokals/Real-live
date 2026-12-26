@@ -1,5 +1,16 @@
 # Journal des versions
 
+## 0.5.1
+
+Entrées son.
+
+- Micros et entrées ligne : « + Ajouter » → « Micro, entrée son », avec choix des voies, en stéréo ou en mono
+- Sous Windows, le son que joue l'ordinateur devient une entrée
+- Le son des caméras et des cartes est repris avec leur image : NDI®, Blackmagic, AJA, SRT, RTMP
+- Une clé USB HDMI, une webcam ou une capture d'écran peut être accompagnée d'une entrée son ; celle de la clé est proposée d'office
+- Une radio en ligne, sans image, fonctionne aussi
+- Corrigé : les flux RTMP ne s'ouvraient pas
+
 ## 0.5.0
 
 Le son.

@@ -202,3 +202,24 @@ fn odd(r: &Rig) {
     // Une note pure de 400 Hz monte au plus de 5,2 % de son niveau par échantillon.
     assert!(step(&s) < FULL * 0.06, "{}", step(&s));
 }
+
+/// Le son d'une source en direct suit son image, sans coupure.
+#[test]
+fn live_sound_goes_on_air() {
+    calmly((50, 1), |r| {
+        let id = "color=black:s=64x36:r=25,realtime[out0];sine=f=400:r=48000,volume=4,arealtime[out1]";
+        let device = CaptureDevice { driver: Driver::Test, id: id.into(), name: "essai".into() };
+        let id = r.engine.add(SourceSpec::Capture(device.into()));
+        r.ready(id);
+        r.hear(0, 0.5);
+        assert!(step(&r.hear(0, 0.2)) == 0.0);
+        r.engine.mix(0, Mix::CutTo(Some(id)));
+        r.hear(0, 0.3);
+        let s = r.hear(0, 1.0);
+        // La correction d'horloge décale la note d'un rien : on mesure par morceaux.
+        for part in s.as_chunks::<4800>().0 {
+            let level = note(part, 400.0);
+            assert!((level - 0.5).abs() < 0.03 || (level - FULL).abs() < 0.03, "{level}");
+        }
+    });
+}

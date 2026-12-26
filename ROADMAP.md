@@ -48,7 +48,7 @@ Avant l'audio : le son devra savoir quel programme il suit.
 ## Phase 5 — Audio et diffusion (0.5.x)
 
 - [x] **0.5.0** Moteur audio, son des vidéos, synchro image/son, vumètres
-- [ ] **0.5.1** Entrées son (cartes, ASIO sous Windows)
+- [x] **0.5.1** Entrées son (cartes, son de l'ordinateur, son des caméras et des flux)
 - [ ] **0.5.2** Bus et masters, solo, mute, son suivant l'image de chaque réal
 - [ ] **0.5.3** Égaliseur, compresseur, porte, limiteur, retard
 - [ ] **0.5.4** Enregistrement de chaque programme (encodeurs matériels)
@@ -91,6 +91,6 @@ Appels vidéo à distance.
 
 - **NDI, DeckLink, AJA** : rien n'est redistribué, on parle au pilote ou au
   runtime installé sur la machine.
-- **ASIO** : licence à relire avant la 0.5.1.
+- **ASIO** : la licence de Steinberg impose la GPLv3 ou un contrat signé ; à décider. Les cartes passent par WASAPI.
 - **H.264 logiciel** : x264 est sous GPL. Le FFmpeg livré est en LGPL, donc
   l'encodage passera par les encodeurs matériels ou OpenH264.

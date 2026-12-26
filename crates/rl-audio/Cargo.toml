@@ -4,5 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+serde.workspace = true
 cpal = "0.18"
 log.workspace = true

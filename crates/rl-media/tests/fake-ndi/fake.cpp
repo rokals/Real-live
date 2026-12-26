@@ -47,8 +47,21 @@ NDIlib_recv_instance_t NDIlib_recv_create_v3(const NDIlib_recv_create_v3_t* o) {
 }
 void NDIlib_recv_destroy(NDIlib_recv_instance_t) { alive--; }
 NDIlib_frame_type_e NDIlib_recv_capture_v2(NDIlib_recv_instance_t, NDIlib_video_frame_v2_t* v,
-                                           NDIlib_audio_frame_v2_t*, NDIlib_metadata_frame_t*, uint32_t) {
+                                           NDIlib_audio_frame_v2_t* a, NDIlib_metadata_frame_t*, uint32_t) {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    static unsigned turn = 0;
+    if (a && turn++ % 2) {
+        // Trois voies en 44,1 kHz, espacées plus largement que nécessaire.
+        const int n = 1764, wide = n + 16;
+        memset(a, 0, sizeof(*a));
+        a->sample_rate = 44100; a->no_channels = 3; a->no_samples = n;
+        a->channel_stride_in_bytes = wide * sizeof(float);
+        a->p_data = (float*)calloc(wide * 3, sizeof(float));
+        const float value[3] = {0.3f, 0.6f, -0.2f};
+        for (int c = 0; c < 3; c++)
+            for (int i = 0; i < n; i++) a->p_data[c * wide + i] = value[c];
+        return NDIlib_frame_type_audio;
+    }
     const int w = 640, h = 480, stride = w * 4 + 32;
     memset(v, 0, sizeof(*v));
     v->xres = w; v->yres = h;
@@ -66,6 +79,7 @@ NDIlib_frame_type_e NDIlib_recv_capture_v2(NDIlib_recv_instance_t, NDIlib_video_
     return NDIlib_frame_type_video;
 }
 void NDIlib_recv_free_video_v2(NDIlib_recv_instance_t, const NDIlib_video_frame_v2_t* v) { free(v->p_data); }
+void NDIlib_recv_free_audio_v2(NDIlib_recv_instance_t, const NDIlib_audio_frame_v2_t* a) { free(a->p_data); }
 bool NDIlib_recv_set_tally(NDIlib_recv_instance_t, const NDIlib_tally_t* t) { on_air = t->on_program; return true; }
 int NDIlib_recv_get_no_connections(NDIlib_recv_instance_t) { return 1; }
 

@@ -18,8 +18,12 @@ pub struct Console {
 
 impl Console {
     pub fn toggle(&mut self, ctx: &egui::Context) {
-        self.open = !self.open;
-        if self.open {
+        if self.open { self.open = false } else { self.open(ctx) }
+    }
+
+    pub fn open(&mut self, ctx: &egui::Context) {
+        if !self.open {
+            self.open = true;
             self.search(ctx);
         }
     }
@@ -77,8 +81,7 @@ impl Console {
                     let Some(info) = sounding(item.id) else { continue };
                     let Some(level) = info.level else { continue };
                     any = true;
-                    let picture =
-                        info.media.as_ref().and_then(|m| m.info.as_ref()).is_none_or(|i| i.width > 0);
+                    let picture = info.picture;
                     let mut config = item.config.clone();
                     let (id, name) = (item.id, format!("{}  {}", index + 1, item.name));
                     let sends = Sends { dual, picture };

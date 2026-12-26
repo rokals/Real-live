@@ -329,12 +329,14 @@ fn clear_then_restore_gives_back_the_same_numbers() {
 fn a_live_source_goes_on_air_and_survives_a_cut_cable() {
     let Some(r) = rig() else { return };
     // Le faux appareil s'éteint au bout d'une seconde, puis revient.
-    let id = r.engine.add(SourceSpec::Capture(CaptureSpec {
-        driver: Driver::Test,
-        id: "color=lime:s=320x180:r=25:d=1,realtime,format=yuv422p".into(),
-        name: "essai".into(),
-        mode: None,
-    }));
+    let id = r.engine.add(SourceSpec::Capture(
+        CaptureDevice {
+            driver: Driver::Test,
+            id: "color=lime:s=320x180:r=25:d=1,realtime,format=yuv422p".into(),
+            name: "essai".into(),
+        }
+        .into(),
+    ));
     let signal = |s: &Snapshot| s.inputs.first().and_then(|i| i.live.clone()).map(|l| l.signal);
     r.until("signal", |s| signal(s) == Some(Signal::Live));
     r.mix(0, Mix::CutTo(Some(id)));

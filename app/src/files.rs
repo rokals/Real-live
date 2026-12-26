@@ -22,7 +22,7 @@ impl Kind {
         match self {
             Self::Video => t("Vidéo", "Video"),
             Self::Image => t("Image", "Image"),
-            Self::Sound => t("Son", "Sound"),
+            Self::Sound => t("Fichier son", "Sound file"),
         }
     }
 

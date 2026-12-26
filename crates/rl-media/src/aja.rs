@@ -24,11 +24,15 @@ pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
             }
             Err(OpenError::Failed(e)) => return Err(e),
         };
-        let info = card.info();
+        let (info, voices) = (card.info(), card.voices());
         log::info!("{} : signal {}×{}", spec.name, info.width, info.height);
         pixels.resize(info.bytes(), 0);
         while !sink.stopped() {
-            match card.read(&mut pixels) {
+            let sound = |s: &[i32]| {
+                let value = |n: usize, c: usize| s[n * voices + c] as f32 / (1u32 << 31) as f32;
+                sink.ear.pick(48_000, s.len() / voices.max(1), voices, value);
+            };
+            match card.read(&mut pixels, sound) {
                 Read::Frame => {
                     let size = (info.width as u32, info.height as u32);
                     let frame =

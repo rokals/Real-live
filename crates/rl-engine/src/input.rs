@@ -25,6 +25,8 @@ pub struct InputInfo {
     pub programs: [bool; MIXES],
     /// Niveau après réglage ; absent tant qu'elle n'a fait aucun son.
     pub level: Option<Level>,
+    /// Faux pour un fichier son, un micro ou une radio.
+    pub picture: bool,
     /// Rapport de l'image, une fois connu.
     pub aspect: Option<f32>,
 }
@@ -99,11 +101,14 @@ impl Input {
         if let Some(p) = &mut self.player {
             return p.sound(out);
         }
+        if let Some(l) = &self.live {
+            return l.sound(out);
+        }
         self.list.as_mut().is_some_and(|l| l.sound(out))
     }
 
     fn has_sound(&self) -> bool {
-        self.player.as_ref().is_some_and(Player::has_sound)
+        self.player.as_ref().is_some_and(Player::has_sound) || self.live.as_ref().is_some_and(Live::has_sound)
     }
 
     pub fn set_tally(&self, program: bool, preview: bool) {
@@ -155,7 +160,7 @@ impl Input {
     /// Faux pour un son : il n'a rien à montrer à l'antenne.
     pub fn has_picture(&self) -> bool {
         let info = self.player.as_ref().and_then(|p| p.info());
-        info.is_none_or(|i| i.kind != MediaKind::Audio)
+        info.is_none_or(|i| i.kind != MediaKind::Audio) && self.live.as_ref().is_none_or(Live::has_picture)
     }
 
     pub fn info(&self) -> InputInfo {
@@ -167,6 +172,7 @@ impl Input {
             media: self.player.as_ref().map(Player::status),
             on_air: self.on_air,
             programs: self.programs,
+            picture: self.has_picture(),
             level: (self.channel.heard || self.has_sound()).then(|| self.channel.level()),
             aspect: match &live {
                 Some(l) => Some(l.aspect),

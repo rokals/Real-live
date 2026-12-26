@@ -5,7 +5,7 @@
 //! Les tables ci-dessous reprennent l'ordre et les identifiants du SDK 12.0,
 //! que les pilotes plus récents continuent d'accepter.
 use crate::capture::{CaptureDevice, CaptureMode, CaptureSpec, Driver};
-use crate::live::{Intake, Sink};
+use crate::live::{Ear, Intake, Sink};
 use crate::output::{self, Destination, Output, Packer, Shot as Picture, copy_rows};
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::frame;
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 type Hr = i32;
 type Raw = *mut c_void;
 
+const SOUND_RATE: u32 = 48_000;
+const SOUND_BITS: u32 = 32;
 const E_NOINTERFACE: Hr = 0x8000_4002_u32 as i32;
 const UYVY: u32 = u32::from_be_bytes(*b"2vuy");
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
@@ -142,6 +144,13 @@ struct Frame {
     row_bytes: unsafe extern "system" fn(Raw) -> c_long,
     pixel_format: unsafe extern "system" fn(Raw) -> u32,
     flags: unsafe extern "system" fn(Raw) -> u32,
+    bytes: unsafe extern "system" fn(Raw, *mut Raw) -> Hr,
+}
+
+#[repr(C)]
+struct SoundPacket {
+    base: Unknown,
+    count: unsafe extern "system" fn(Raw) -> c_long,
     bytes: unsafe extern "system" fn(Raw, *mut Raw) -> Hr,
 }
 
@@ -480,6 +489,9 @@ struct Receiver_ {
     /// Tampons rendus après usage, pour ne pas réallouer 4 Mo par image.
     spare: Arc<Mutex<Vec<Vec<u8>>>>,
     missed: AtomicU64,
+    ear: Ear,
+    /// Voies son demandées à la carte.
+    channels: AtomicU32,
 }
 
 #[repr(C)]
@@ -544,7 +556,11 @@ unsafe extern "system" fn changed(this: Raw, _events: u32, mode: Raw, detected: 
     0
 }
 
-unsafe extern "system" fn arrived(this: Raw, video: Raw, _audio: Raw) -> Hr {
+unsafe extern "system" fn arrived(this: Raw, video: Raw, audio: Raw) -> Hr {
+    if !audio.is_null() {
+        // SAFETY: paquet valide jusqu'au retour, en 32 bits entrelacés comme demandé.
+        unsafe { listen(&*(this as *const Receiver_), audio) };
+    }
     if video.is_null() {
         return 0;
     }
@@ -575,6 +591,24 @@ unsafe extern "system" fn arrived(this: Raw, video: Raw, _audio: Raw) -> Hr {
         }
     }
     0
+}
+
+/// # Safety
+/// `packet` est un paquet son valide, au format demandé à l'ouverture.
+unsafe fn listen(me: &Receiver_, packet: Raw) {
+    let t: &SoundPacket = unsafe { &**(packet as *const *const SoundPacket) };
+    let channels = me.channels.load(Relaxed) as usize;
+    let mut bytes = std::ptr::null_mut();
+    // SAFETY: mêmes garanties.
+    let data = unsafe {
+        let count = (t.count)(packet).max(0) as usize;
+        if (t.bytes)(packet, &mut bytes) < 0 || bytes.is_null() {
+            return;
+        }
+        std::slice::from_raw_parts(bytes as *const i32, count * channels)
+    };
+    let value = |n: usize, c: usize| data[n * channels + c] as f32 / (1u32 << 31) as f32;
+    me.ear.pick(SOUND_RATE, data.len() / channels.max(1), channels, value);
 }
 
 fn to_frame(shot: &Shot) -> Option<frame::Video> {
@@ -612,13 +646,22 @@ pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
         frames,
         spare: spare.clone(),
         missed: AtomicU64::new(0),
+        ear: sink.ear.clone(),
+        channels: AtomicU32::new(0),
     })) as Raw;
     let flags = if card.detection { ENABLE_DETECTION } else { 0 };
     // SAFETY: suite d'appels du SDK. Le pilote prend sa propre référence sur
     // le récepteur ; on rend la nôtre à la fin, une fois la capture arrêtée.
     unsafe {
         (input.callback)(input.raw, receiver);
-        let ok = (input.enable)(input.raw, start.code, UYVY, flags) >= 0 && (input.start)(input.raw) >= 0;
+        let mut ok = (input.enable)(input.raw, start.code, UYVY, flags) >= 0;
+        if ok {
+            // Toutes les voies que la carte accepte ; sans son, l'image passe quand même.
+            let accepted = |n: &u32| (input.enable_audio)(input.raw, SOUND_RATE, SOUND_BITS, *n) >= 0;
+            let channels = [16, 8, 2].into_iter().find(accepted).unwrap_or(0);
+            (*(receiver as *const Receiver_)).channels.store(channels, Relaxed);
+            ok = (input.start)(input.raw) >= 0;
+        }
         let result = if ok {
             pump(&shots, &spare, sink, spec)
         } else {
@@ -626,6 +669,7 @@ pub(crate) fn read(spec: &CaptureSpec, sink: &Sink) -> Result<(), String> {
         };
         (input.stop)(input.raw);
         (input.callback)(input.raw, std::ptr::null_mut());
+        (input.disable_audio)(input.raw);
         (input.disable)(input.raw);
         let missed = (*(receiver as *const Receiver_)).missed.load(Relaxed);
         if missed > 0 {
