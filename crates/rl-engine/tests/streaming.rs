@@ -33,7 +33,9 @@ impl Drop for Server {
 fn server(port: u32, to: &Path) -> Option<Server> {
     let url = format!("rtmp://127.0.0.1:{port}/live/cle");
     let mut c = Process::new("ffmpeg");
-    c.args(["-v", "error", "-y", "-listen", "1", "-i", &url, "-c", "copy", "-f", "mpegts"]).arg(to);
+    c.args(["-v", "error", "-y", "-listen", "1", "-i", &url, "-c", "copy"])
+        .args(["-flush_packets", "1", "-f", "mpegts"])
+        .arg(to);
     c.stdin(std::process::Stdio::null()).spawn().ok().map(Server)
 }
 
@@ -50,15 +52,19 @@ fn live(s: &Snapshot, n: usize, seconds: u64) -> bool {
     link.is_some_and(|l| matches!(l.state, LinkState::Live(t) if t >= seconds))
 }
 
-/// Largeur, hauteur, couleur du milieu de la première image.
-fn picture(path: &Path) -> (String, [u8; 3]) {
+fn width(path: &Path) -> String {
     let out = Process::new("ffprobe")
         .args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height"])
         .args(["-of", "csv=p=0"])
         .arg(path)
         .output()
         .unwrap();
-    let size = String::from_utf8(out.stdout).unwrap().lines().next().unwrap_or_default().to_string();
+    let text = String::from_utf8(out.stdout).unwrap();
+    text.lines().next().unwrap_or_default().trim_end_matches(',').to_string()
+}
+
+/// Largeur, hauteur, couleur du milieu de la première image.
+fn picture(path: &Path) -> (String, [u8; 3]) {
     let out = Process::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
@@ -75,7 +81,7 @@ fn picture(path: &Path) -> (String, [u8; 3]) {
         ])
         .output()
         .unwrap();
-    (size, out.stdout[..3].try_into().unwrap())
+    (width(path), out.stdout[..3].try_into().unwrap())
 }
 
 #[test]
@@ -112,7 +118,7 @@ fn a_smaller_picture_goes_to_several_platforms() {
     b.finish();
     for name in ["a.ts", "b.ts"] {
         let (size, [r, g, b]) = picture(&file(name));
-        assert_eq!(size.trim_end_matches(','), "320,180", "{name}");
+        assert_eq!(size, "320,180", "{name}");
         assert!(r < 8 && g > 245 && b < 8, "{name} : {r} {g} {b}");
     }
 }
@@ -132,9 +138,14 @@ fn a_new_format_reconnects() {
     e.send(Command::SetFormat(VideoFormat::new(640, 360, 25, 1)));
     until("coupure", &e, |s| !live(s, 0, 0));
     drop(a);
-    let b = server(23495, &dir.path().join("b.ts")).unwrap();
+    let _b = server(23495, &dir.path().join("b.ts")).unwrap();
     until("retour", &e, |s| live(s, 0, 2));
     drop(e);
-    b.finish();
-    assert_eq!(picture(&dir.path().join("b.ts")).0.trim_end_matches(','), "640,360");
+    // Sa fin ne se verrait pas toujours : ce serveur a pu hériter, sous Windows,
+    // d'une reconnexion déjà en cours. L'image arrivée suffit.
+    let begun = Instant::now();
+    while width(&dir.path().join("b.ts")) != "640,360" {
+        assert!(begun.elapsed() < Duration::from_secs(15), "aucune image reçue");
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
