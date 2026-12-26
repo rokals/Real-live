@@ -10,6 +10,7 @@ mod inspector;
 mod logs;
 mod mixer;
 mod multiview;
+mod outputs;
 mod overlays;
 mod project;
 mod session;

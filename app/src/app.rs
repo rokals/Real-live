@@ -5,13 +5,14 @@ use crate::inputs;
 use crate::inspector::Inspector;
 use crate::mixer::Mixer;
 use crate::multiview;
+use crate::outputs::{Outputs, Windows};
 use crate::project::Project;
-use crate::session::Session;
+use crate::session::{Session, View};
 use crate::settings::{Panel, Settings};
 use crate::textures::Textures;
 use crate::{theme, update::Updater};
 use eframe::egui::{self, Align, Key, Layout, RichText};
-use rl_engine::{Command, Engine, Playlist, Snapshot, SourceSpec, VideoFormat};
+use rl_engine::{Command, Engine, Mix, Playlist, Snapshot, SourceSpec, VideoFormat};
 use std::path::PathBuf;
 
 /// Action qui abandonnerait la session en cours : à confirmer d'abord.
@@ -35,6 +36,7 @@ pub struct App {
     files: Files,
     capture: CaptureDialog,
     multiview: bool,
+    outputs: Outputs,
     /// Fichier du projet ouvert, et son contenu tel qu'enregistré.
     path: Option<PathBuf>,
     saved: Project,
@@ -64,8 +66,16 @@ impl App {
         }));
         let settings = Settings::load(cc.storage);
         let ctx = cc.egui_ctx.clone();
-        let engine = Engine::start(rs.device.clone(), rs.queue.clone(), settings.format, move || {
-            ctx.request_repaint()
+        let windows = Windows::default();
+        let to_redraw = windows.clone();
+        let engine = Engine::start(rs.device.clone(), rs.queue.clone(), settings.format, move |interface| {
+            // Les sorties passent toujours, l'interface seulement si on a le temps.
+            for id in to_redraw.lock().unwrap().iter() {
+                ctx.request_repaint_of(*id);
+            }
+            if interface {
+                ctx.request_repaint();
+            }
         });
         settings.apply(&engine);
         let mut session = Session::default();
@@ -82,10 +92,11 @@ impl App {
         }
         if session.items.is_empty() && project.is_none() {
             let bars = session.add(&engine, SourceSpec::Bars);
-            engine.send(Command::CutTo(Some(bars)));
+            session.mix(&engine, Mix::CutTo(Some(bars)));
         }
         let saved = Project::capture(&session, &engine.snapshot(), settings.format);
         let mut app = Self {
+            outputs: Outputs::new(windows, engine.viewer(), rs.clone()),
             engine,
             session,
             mixer: Mixer::default(),
@@ -125,7 +136,31 @@ impl App {
                 })
                 .response
                 .on_hover_text(t("Format du programme", "Program format"));
+            let mut view = self.session.view;
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (v, label, hint) in [
+                (
+                    View::Single,
+                    "PVW · PGM",
+                    t("Une réal : aperçu et programme", "One mix: preview and program"),
+                ),
+                (
+                    View::Programs,
+                    "PGM 1 · PGM 2",
+                    t(
+                        "Deux réals en direct : un clic envoie à l'antenne",
+                        "Two live mixes: a click goes on air",
+                    ),
+                ),
+                (View::Full, "PVW · PGM 1 · PGM 2", t("Deux réals avec aperçu", "Two mixes with preview")),
+            ] {
+                ui.selectable_value(&mut view, v, label).on_hover_text(hint);
+            }
+            if view != self.session.view {
+                self.session.set_view(&self.engine, view);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 self.updater.button(ui);
                 ui.separator();
                 if ui.button(t("Réglages", "Settings")).clicked() {
@@ -135,7 +170,11 @@ impl App {
                 if ui.add(label).clicked() {
                     self.multiview = !self.multiview;
                 }
-                self.stats(ui, snap);
+                self.outputs.button(ui, &self.session);
+                // Petite fenêtre : les mesures restent dans les réglages.
+                if ui.available_width() > 290.0 {
+                    self.stats(ui, snap);
+                }
             });
         });
     }
@@ -182,7 +221,9 @@ impl App {
 
     /// Demande confirmation si quelque chose serait perdu ou coupé.
     fn leave(&mut self, what: Leave, snap: &Snapshot) {
-        let live = snap.program.is_some() || matches!(what, Leave::Quit | Leave::Restart);
+        let live = snap.mixes.iter().any(|m| m.program.is_some())
+            || self.session.outputs.iter().any(|o| o.on)
+            || matches!(what, Leave::Quit | Leave::Restart);
         if live || self.is_dirty(snap) {
             self.asking = Some(what);
         } else {
@@ -195,6 +236,7 @@ impl App {
             Leave::New => {
                 self.engine.send(Command::Clear);
                 self.session = Session::default();
+                self.engine.send(Command::SetDual(false));
                 self.path = None;
                 self.saved = Project::capture(&self.session, &self.engine.snapshot(), self.settings.format);
             }
@@ -218,8 +260,8 @@ impl App {
                         t("Fichiers introuvables :", "Missing files:"),
                         missing.join("\n"),
                         t(
-                            "Clic droit sur la vignette, puis « Changer de fichier ».",
-                            "Right-click the tile, then “Change file”."
+                            "Clic droit sur la vignette, puis « Changer de fichier ». Pour une playlist : « Régler », onglet Liste.",
+                            "Right-click the tile, then “Change file”. For a playlist: “Adjust”, List tab."
                         )
                     ));
                 }
@@ -227,7 +269,7 @@ impl App {
                 self.engine.send(Command::SetFormat(p.format));
                 self.saved = p.clone();
                 p.apply(&self.engine, &mut self.session);
-                self.engine.send(Command::Preview(self.session.items.first().map(|i| i.id)));
+                self.session.mix(&self.engine, Mix::Preview(self.session.items.first().map(|i| i.id)));
                 self.settings.remember(&path);
                 self.path = Some(path);
             }
@@ -334,7 +376,7 @@ impl App {
         ui.label(format!("{:.2} {}", s.fps, t("i/s", "fps")));
     }
 
-    fn shortcuts(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+    fn shortcuts(&mut self, ctx: &egui::Context, snap: &Snapshot, view: View) {
         if self.asking.is_some() || self.notice.is_some() {
             return;
         }
@@ -354,14 +396,18 @@ impl App {
         }
         ctx.input(|i| {
             if i.key_pressed(Key::Space) {
-                self.engine.send(Command::Cut);
+                self.session.mix(&self.engine, Mix::Cut);
             }
             if i.key_pressed(Key::Enter) {
-                self.engine.send(Command::Auto);
+                self.session.mix(&self.engine, Mix::Auto);
+            }
+            if i.key_pressed(Key::R) && self.session.view != View::Single {
+                self.session.active = 1 - self.session.active;
             }
             for (n, key) in [Key::F1, Key::F2, Key::F3, Key::F4].into_iter().enumerate() {
-                if i.key_pressed(key) && self.session.overlays[n].source.is_some() {
-                    self.engine.send(Command::Overlay(n, !snap.overlays[n]));
+                if i.key_pressed(key) && self.session.setup().overlays[n].source.is_some() {
+                    let on = snap.mixes[self.session.active].overlays[n];
+                    self.session.mix(&self.engine, Mix::Overlay(n, !on));
                 }
             }
             // Par le texte et non la touche : sur un clavier AZERTY, les chiffres
@@ -371,7 +417,7 @@ impl App {
                     && let Some(n) = s.parse::<usize>().ok().filter(|n| (1..=9).contains(n))
                     && let Some(item) = self.session.items.get(n - 1)
                 {
-                    self.engine.send(Command::Preview(Some(item.id)));
+                    self.session.pick(&self.engine, view, item.id);
                 }
             }
         });
@@ -379,11 +425,16 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let snap = self.engine.snapshot();
         let ctx = ui.ctx().clone();
         let before = self.settings.clone();
-        self.shortcuts(&ctx, &snap);
+        // Régler une image demande de la voir en aperçu.
+        let view = match self.session.view {
+            View::Programs if self.inspector.is_open() => View::Full,
+            v => v,
+        };
+        self.shortcuts(&ctx, &snap, view);
         for choice in self.files.collect(&ctx) {
             match choice {
                 Choice::Add(p) => _ = self.session.add_file(&self.engine, p),
@@ -392,7 +443,7 @@ impl eframe::App for App {
                 Choice::List(None, files) => {
                     let list = SourceSpec::List(Playlist { files, ..Default::default() });
                     let id = self.session.add(&self.engine, list);
-                    self.engine.send(Command::Preview(Some(id)));
+                    self.session.mix(&self.engine, Mix::Preview(Some(id)));
                     self.inspector.open(id);
                 }
                 Choice::Open(p) => self.leave(Leave::Open(p), &snap),
@@ -413,6 +464,7 @@ impl eframe::App for App {
                 &self.engine,
                 &mut self.session,
                 &snap,
+                view,
                 &self.files,
                 &mut self.capture,
                 &mut self.inspector,
@@ -425,16 +477,21 @@ impl eframe::App for App {
                 self.inspector.show(ui, &self.engine, &mut self.session, &snap, &self.files);
             });
         }
-        let frame = egui::Frame::new().fill(theme::BG).inner_margin(12.0);
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            let preview = self.mixer.show(ui, &self.engine, &mut self.session, &snap, &mut self.textures);
-            self.inspector.handles(ui, preview, &self.engine, &mut self.session, &snap, &self.textures);
+        let background = egui::Frame::new().fill(theme::BG).inner_margin(12.0);
+        egui::CentralPanel::default().frame(background).show(ui, |ui| {
+            let preview =
+                self.mixer.show(ui, &self.engine, &mut self.session, &snap, view, &mut self.textures);
+            if let Some(p) = preview {
+                self.inspector.handles(ui, p, &self.engine, &mut self.session, &snap, &self.textures);
+            }
         });
         self.panel.record(&snap);
         self.panel.show(&ctx, &self.engine, &snap, &mut self.settings);
         if self.settings != before {
             self.settings.apply(&self.engine);
         }
+        self.outputs.panel(&ctx, &mut self.session);
+        self.outputs.update(&ctx, frame, &self.engine, &mut self.session);
         self.capture.show(&ctx, &self.engine, &mut self.session);
         self.updater.window(&ctx);
         if self.updater.take_restart() {

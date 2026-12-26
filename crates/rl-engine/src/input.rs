@@ -1,8 +1,9 @@
-use crate::model::{InputConfig, InputId, SourceSpec};
+use crate::model::{InputConfig, InputId, MIXES, SourceSpec};
 use crate::playlist::{ListPlayer, ListStatus};
 use rl_core::MemoryBudget;
 use rl_gpu::{Compositor, Draw, Fill, SourceTexture, Target};
 use rl_media::{Live, LiveStatus, MediaKind, Player, Status, VideoFrame};
+use std::collections::HashSet;
 
 /// État d'une entrée, publié à chaque image pour l'interface.
 #[derive(Clone)]
@@ -18,6 +19,8 @@ pub struct InputInfo {
     pub list: Option<ListStatus>,
     /// Visible à l'antenne, y compris comme calque ou incrustation.
     pub on_air: bool,
+    /// Visible dans chacun des programmes.
+    pub programs: [bool; MIXES],
     /// Rapport de l'image, une fois connu.
     pub aspect: Option<f32>,
 }
@@ -31,6 +34,7 @@ pub(crate) struct Input {
     pub list: Option<ListPlayer>,
     live: Option<Live>,
     pub on_air: bool,
+    pub programs: [bool; MIXES],
     /// Image la plus récente, pas encore envoyée au GPU.
     pending: Option<VideoFrame>,
     texture: Option<SourceTexture>,
@@ -66,6 +70,7 @@ impl Input {
             thumb: comp.create_target(thumb.0, thumb.1),
             player,
             on_air: false,
+            programs: [false; MIXES],
             pending: None,
             texture: None,
         }
@@ -143,6 +148,7 @@ impl Input {
             thumbnail: self.thumb.view.clone(),
             media: self.player.as_ref().map(Player::status),
             on_air: self.on_air,
+            programs: self.programs,
             aspect: match &live {
                 Some(l) => Some(l.aspect),
                 None if self.list.is_some() => self.list.as_ref().and_then(ListPlayer::aspect),
@@ -185,4 +191,12 @@ pub(crate) fn scene(inputs: &[Input], id: Option<InputId>, output: f32, seconds:
         source.map_or(Vec::new(), |s| placed(s, &l.placement, output, seconds))
     });
     base.into_iter().chain(layers).collect()
+}
+
+/// Ajoute une entrée et ses calques visibles.
+pub(crate) fn add_scene(inputs: &[Input], id: InputId, to: &mut HashSet<InputId>) {
+    to.insert(id);
+    if let Some(i) = find(inputs, Some(id)) {
+        to.extend(i.config.layers.iter().filter(|l| l.visible).map(|l| l.source));
+    }
 }

@@ -1,11 +1,11 @@
-//! Quatre incrustations posées au-dessus du programme : logo, bandeau, score…
+//! Quatre incrustations posées au-dessus du programme de la réal choisie : logo, bandeau, score…
 use crate::i18n::t;
 use crate::icons::{self, Icon};
 use crate::inspector::placement_editor;
 use crate::session::Session;
 use crate::theme;
 use eframe::egui::{self, Rect, RichText, vec2};
-use rl_engine::{Command, Engine, OVERLAYS, Snapshot};
+use rl_engine::{Engine, Mix, OVERLAYS, Snapshot};
 
 pub const HEIGHT: f32 = 58.0;
 
@@ -39,8 +39,8 @@ impl Overlays {
 
     fn card(&mut self, ui: &mut egui::Ui, n: usize, engine: &Engine, session: &mut Session, snap: &Snapshot) {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let on = snap.overlays[n];
-        let mut config = session.overlays[n];
+        let on = snap.mixes[session.active].overlays[n];
+        let mut config = session.setup().overlays[n];
         let button = egui::Button::new(RichText::new((n + 1).to_string()).strong().size(16.0))
             .fill(if on { theme::LIVE } else { theme::CARD })
             .min_size(vec2(38.0, 38.0));
@@ -50,7 +50,7 @@ impl Overlays {
             n + 1
         ));
         if r.on_disabled_hover_text(t("Choisis d'abord une entrée", "Pick an input first")).clicked() {
-            engine.send(Command::Overlay(n, !on));
+            session.mix(engine, Mix::Overlay(n, !on));
         }
         let name =
             config.source.map_or(t("Incrustation…", "Overlay…").to_string(), |id| session.name(Some(id)));
@@ -68,13 +68,13 @@ impl Overlays {
         if icons::button(ui, Icon::Tune, theme::MUTED, label).clicked() {
             self.editing = if self.editing == Some(n) { None } else { Some(n) };
         }
-        session.set_overlay(engine, n, config);
+        session.set_overlay(engine, session.active, n, config);
     }
 
     fn editor(&mut self, ctx: &egui::Context, engine: &Engine, session: &mut Session) {
         let Some(n) = self.editing else { return };
         let mut open = true;
-        let mut config = session.overlays[n];
+        let mut config = session.setup().overlays[n];
         egui::Window::new(format!("{} {}", t("Incrustation", "Overlay"), n + 1))
             .id(egui::Id::unique("overlay editor"))
             .open(&mut open)
@@ -90,7 +90,7 @@ impl Overlays {
                     ui.add(egui::DragValue::new(&mut config.fade_ms).range(0..=5000).speed(10).suffix(" ms"));
                 });
             });
-        session.set_overlay(engine, n, config);
+        session.set_overlay(engine, session.active, n, config);
         if !open {
             self.editing = None;
         }

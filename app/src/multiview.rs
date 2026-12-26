@@ -74,6 +74,8 @@ enum Content {
     Auto,
     Preview,
     Program,
+    Preview2,
+    Program2,
     Input(InputId),
     Empty,
 }
@@ -175,13 +177,15 @@ fn paint(
             p.rect_stroke(rect, 0, Stroke::new(1.0, theme::CARD), StrokeKind::Inside);
             return;
         }
-        Content::Preview => {
-            textures.paint(p, rect, &snap.preview_target.view);
-            (t("APERÇU", "PREVIEW").to_string(), Some(theme::PREVIEW))
+        Content::Preview | Content::Preview2 => {
+            let n = (content == Content::Preview2) as usize;
+            textures.paint(p, rect, &snap.mixes[n].preview_target.view);
+            (mix_name(t("APERÇU", "PREVIEW"), n, snap), Some(theme::PREVIEW))
         }
-        Content::Program => {
-            textures.paint(p, rect, &snap.program_target.view);
-            (t("PROGRAMME", "PROGRAM").to_string(), Some(theme::LIVE))
+        Content::Program | Content::Program2 => {
+            let n = (content == Content::Program2) as usize;
+            textures.paint(p, rect, &snap.mixes[n].program_target.view);
+            (mix_name(t("PROGRAMME", "PROGRAM"), n, snap), Some(theme::LIVE))
         }
         Content::Input(id) => {
             let Some(input) = snap.inputs.iter().find(|i| i.id == id) else { return };
@@ -189,7 +193,7 @@ fn paint(
             let color = if input.on_air {
                 Some(theme::LIVE)
             } else {
-                (snap.preview == Some(id)).then_some(theme::PREVIEW)
+                (snap.mixes[session.active].preview == Some(id)).then_some(theme::PREVIEW)
             };
             let number = session.items.iter().position(|i| i.id == id).map_or(0, |n| n + 1);
             (format!("{number}  {}", session.name(Some(id))), color)
@@ -208,12 +212,19 @@ fn paint(
     p.galley(label.min + vec2(6.0, 2.0), text, theme::TEXT);
 }
 
+/// Le numéro n'apparaît que si les deux réals tournent.
+pub fn mix_name(name: &str, n: usize, snap: &Snapshot) -> String {
+    if snap.mixes[1].enabled { format!("{name} {}", n + 1) } else { name.to_string() }
+}
+
 fn menu(ui: &mut egui::Ui, session: &mut Session, n: usize) {
     ui.menu_button(t("Contenu de cette case", "Content of this cell"), |ui| {
         let mut choices = vec![
             (Content::Auto, t("Automatique", "Automatic").to_string()),
             (Content::Preview, t("Aperçu", "Preview").to_string()),
             (Content::Program, t("Programme", "Program").to_string()),
+            (Content::Preview2, t("Aperçu 2", "Preview 2").to_string()),
+            (Content::Program2, t("Programme 2", "Program 2").to_string()),
             (Content::Empty, t("Vide", "Empty").to_string()),
         ];
         choices.extend(session.items.iter().map(|i| (Content::Input(i.id), i.name.clone())));

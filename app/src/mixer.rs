@@ -1,11 +1,12 @@
-//! Aperçu à gauche, programme à droite, commandes de passage au milieu.
+//! Aperçu et programmes, avec les commandes de passage au milieu.
 use crate::i18n::t;
+use crate::multiview::mix_name;
 use crate::overlays::{self, Overlays};
-use crate::session::Session;
+use crate::session::{Session, View};
 use crate::textures::Textures;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
-use rl_engine::{Command, Direction, Engine, MediaKind, Snapshot, TransitionConfig, TransitionKind};
+use rl_engine::{Direction, Engine, MediaKind, Mix, MixInfo, Snapshot, TransitionConfig, TransitionKind};
 
 const COLUMN: f32 = 132.0;
 const TITLE: f32 = 24.0;
@@ -15,74 +16,147 @@ pub struct Mixer {
     bar: f32,
     /// La barre est arrivée au bout : on attend qu'elle soit relâchée.
     finished: bool,
+    /// Réal à laquelle appartient la position de la barre.
+    owner: usize,
     overlays: Overlays,
 }
 
 impl Mixer {
-    /// Rend le rectangle de l'aperçu à l'écran.
+    /// Rend le rectangle de l'aperçu à l'écran, s'il y est.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         engine: &Engine,
         session: &mut Session,
         snap: &Snapshot,
+        view: View,
         textures: &mut Textures,
-    ) -> Rect {
+    ) -> Option<Rect> {
         let mut area = ui.available_rect_before_wrap();
         let strip = Rect::from_min_max(pos2(area.min.x, area.max.y - overlays::HEIGHT), area.max);
         area.max.y = strip.min.y - 10.0;
         self.overlays.show(ui, strip, engine, session, snap);
-        let side = ((area.width() - COLUMN) / 2.0).max(80.0);
-        let left = Rect::from_min_size(area.min, vec2(side, area.height()));
-        let right = Rect::from_min_size(pos2(area.max.x - side, area.min.y), left.size());
-        let preview = (t("APERÇU", "PREVIEW"), session.name(snap.preview), theme::PREVIEW);
-        let program = (t("PROGRAMME", "PROGRAM"), session.name(snap.program), theme::LIVE);
         let aspect = snap.format.aspect();
-        let top = monitor(ui, textures, left, aspect, preview, &snap.preview_target.view);
-        monitor(ui, textures, right, aspect, program, &snap.program_target.view);
-
+        let (left, right) = split(area, view, aspect);
+        let mut preview = None;
+        let mut top = area.min.y + TITLE;
+        if view == View::Programs {
+            top = self.program(ui, textures, left[0], 0, engine, session, snap).min.y;
+        } else {
+            let n = session.active;
+            let title = mix_name(t("APERÇU", "PREVIEW"), n, snap);
+            let mix = &snap.mixes[n];
+            let label = (title.as_str(), session.name(mix.preview), theme::PREVIEW);
+            let rect = monitor(ui, textures, left[0], aspect, label, &mix.preview_target.view);
+            top = top.max(rect.min.y);
+            preview = Some(rect);
+        }
+        for (n, area) in right.iter().enumerate() {
+            let n = if view == View::Programs { 1 } else { n };
+            self.program(ui, textures, *area, n, engine, session, snap);
+        }
         let column = Rect::from_min_max(
-            pos2(left.max.x + 12.0, top.min.y),
-            pos2(right.min.x - 12.0, area.max.y.min(top.min.y + 420.0)),
+            pos2(left[0].max.x + 12.0, top),
+            pos2(right[0].min.x - 12.0, area.max.y.min(top + 460.0)),
         );
         let layout = egui::Layout::top_down_justified(egui::Align::Center);
         ui.scope_builder(egui::UiBuilder::new().max_rect(column).layout(layout), |ui| {
-            self.controls(ui, engine, session, snap);
+            self.controls(ui, engine, session, snap, view);
         });
-        top
+        preview
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, engine: &Engine, session: &mut Session, snap: &Snapshot) {
+    /// Un programme ; en double réal, un clic dessus en prend les commandes.
+    #[allow(clippy::too_many_arguments)]
+    fn program(
+        &mut self,
+        ui: &mut egui::Ui,
+        textures: &mut Textures,
+        area: Rect,
+        n: usize,
+        _engine: &Engine,
+        session: &mut Session,
+        snap: &Snapshot,
+    ) -> Rect {
+        let mix = &snap.mixes[n];
+        let title = mix_name(t("PROGRAMME", "PROGRAM"), n, snap);
+        let label = (title.as_str(), session.name(mix.program), theme::LIVE);
+        let rect = monitor(ui, textures, area, snap.format.aspect(), label, &mix.program_target.view);
+        if session.view == View::Single {
+            return rect;
+        }
+        if session.active == n {
+            let text = t("AUX COMMANDES", "IN CONTROL");
+            let font = FontId::proportional(11.0);
+            let size = ui.fonts_mut(|f| f.layout_no_wrap(text.into(), font.clone(), theme::TEXT)).size();
+            let pill = Rect::from_min_size(rect.min + vec2(8.0, 8.0), size + vec2(12.0, 6.0));
+            ui.painter().rect_filled(pill, 4, theme::ACCENT.gamma_multiply(0.9));
+            ui.painter().text(pill.center(), Align2::CENTER_CENTER, text, font, theme::BG);
+        }
+        let hint = format!("{} {}", t("Prendre les commandes de la réal", "Take control of mix"), n + 1);
+        let r = ui.interact(rect, ui.scope_id().with(("program", n)), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, session.active == n, &hint));
+        if r.clicked() {
+            session.active = n;
+        }
+        rect
+    }
+
+    fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        engine: &Engine,
+        session: &mut Session,
+        snap: &Snapshot,
+        view: View,
+    ) {
         ui.spacing_mut().item_spacing.y = 8.0;
+        if session.active != self.owner {
+            (self.bar, self.finished, self.owner) = (0.0, false, session.active);
+        }
+        if view != View::Single {
+            segments(
+                ui,
+                &mut session.active,
+                &[(0, t("Réal 1", "Mix 1")), (1, t("Réal 2", "Mix 2"))],
+                theme::ACCENT,
+            );
+        }
+        if view == View::Programs {
+            let choices = [(false, t("Coupe", "Cut")), (true, kind_name(session.setup().transition.kind))];
+            ui.label(RichText::new(t("Au clic", "On click")).color(theme::MUTED).size(11.0));
+            segments(ui, &mut session.take_fade, &choices, theme::ACCENT);
+        }
+        let mix = &snap.mixes[session.active];
         let full = vec2(ui.available_width(), 34.0);
         let big = |text: &str| egui::Button::new(RichText::new(text).strong()).min_size(full);
         let hint = t("Barre d'espace", "Space bar");
         if ui.add(big(t("COUPE", "CUT"))).on_hover_text(hint).clicked() {
-            engine.send(Command::Cut);
+            session.mix(engine, Mix::Cut);
         }
-        let running = snap.transition.is_some();
-        let auto = big(&kind_name(session.transition.kind).to_uppercase()).fill(if running {
+        let running = mix.transition.is_some();
+        let auto = big(&kind_name(session.setup().transition.kind).to_uppercase()).fill(if running {
             theme::LIVE
         } else {
             theme::CARD
         });
         if ui.add(auto).on_hover_text(t("Entrée", "Enter")).clicked() {
-            engine.send(Command::Auto);
+            session.mix(engine, Mix::Auto);
         }
-        let mut config = session.transition;
+        let mut config = session.setup().transition;
         transition_options(ui, session, snap, &mut config);
-        session.set_transition(engine, config);
-        self.t_bar(ui, engine, snap);
-        let (on, level) = snap.black;
+        session.set_transition(engine, session.active, config);
+        self.t_bar(ui, engine, session, mix);
+        let (on, level) = mix.black;
         let fill = if on || level > 0.0 { theme::LIVE } else { theme::CARD };
         let black = big(t("FONDU NOIR", "TO BLACK")).fill(fill);
         if ui.add(black).on_hover_text(t("Tout éteindre ou rallumer", "Fade everything out or in")).clicked()
         {
-            engine.send(Command::FadeToBlack(!on));
+            session.mix(engine, Mix::FadeToBlack(!on));
         }
     }
 
-    fn t_bar(&mut self, ui: &mut egui::Ui, engine: &Engine, snap: &Snapshot) {
+    fn t_bar(&mut self, ui: &mut egui::Ui, engine: &Engine, session: &Session, mix: &MixInfo) {
         let height = (ui.available_height() - 46.0).clamp(60.0, 170.0);
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
         r.widget_info(|| {
@@ -96,18 +170,18 @@ impl Mixer {
             let y = r.interact_pointer_pos().map_or(track.top(), |p| p.y);
             let value = ((y - track.top()) / track.height()).clamp(0.0, 1.0);
             // Rien à faire passer : la barre ne bouge pas.
-            if snap.preview != snap.program || snap.transition.is_some() {
+            if mix.preview != mix.program || mix.transition.is_some() {
                 self.bar = value;
                 self.finished = value >= 1.0;
-                engine.send(Command::TBar(value));
+                session.mix(engine, Mix::TBar(value));
             }
         } else if !r.dragged() {
-            if self.bar > 0.0 && snap.transition.is_none() {
+            if self.bar > 0.0 && mix.transition.is_none() {
                 self.bar = 0.0;
             }
             self.finished = false;
         }
-        let shown = if r.dragged() { self.bar } else { snap.transition.unwrap_or(0.0) };
+        let shown = if r.dragged() { self.bar } else { mix.transition.unwrap_or(0.0) };
         let p = ui.painter();
         p.rect_filled(track, 3, theme::CARD);
         let y = track.top() + track.height() * shown;
@@ -117,6 +191,42 @@ impl Mixer {
         p.rect_filled(handle, 4, fill);
         p.line_segment([handle.left_center(), handle.right_center()], Stroke::new(1.0, theme::BG));
     }
+}
+
+/// Place des écrans de part et d'autre de la colonne de commandes.
+fn split(area: Rect, view: View, aspect: f32) -> ([Rect; 1], Vec<Rect>) {
+    let full = |x: f32, w: f32| Rect::from_min_size(pos2(x, area.min.y), vec2(w, area.height()));
+    if view != View::Full {
+        let side = ((area.width() - COLUMN) / 2.0).max(80.0);
+        return ([full(area.min.x, side)], vec![full(area.max.x - side, side)]);
+    }
+    // Les deux programmes l'un sur l'autre : l'aperçu garde le plus de place.
+    let half = (area.height() - 8.0) / 2.0;
+    let small = ((half - TITLE) * aspect).min((area.width() - COLUMN) * 0.5).max(80.0);
+    let left = (area.width() - COLUMN - small).max(80.0).min((area.height() - TITLE) * aspect);
+    // Le tout centré s'il reste de la largeur.
+    let x = area.min.x + ((area.width() - COLUMN - small - left) / 2.0).max(0.0);
+    let x2 = x + left + COLUMN;
+    let height = small / aspect + TITLE;
+    let stack = |n: f32| Rect::from_min_size(pos2(x2, area.min.y + n * (height + 8.0)), vec2(small, height));
+    ([full(x, left)], vec![stack(0.0), stack(1.0)])
+}
+
+/// Choix exclusif entre deux boutons accolés.
+fn segments<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &str); 2], color: Color32) {
+    let width = (ui.available_width() - 2.0) / 2.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.spacing_mut().button_padding.x = 2.0;
+        for (v, label) in choices {
+            let on = value == v;
+            let text = RichText::new(*label).size(12.0).color(if on { theme::BG } else { theme::TEXT });
+            let button = egui::Button::new(text).truncate().fill(if on { color } else { theme::CARD });
+            if ui.add_sized(vec2(width, 24.0), button).clicked() {
+                *value = *v;
+            }
+        }
+    });
 }
 
 const KINDS: [TransitionKind; 5] = [

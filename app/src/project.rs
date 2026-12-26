@@ -1,10 +1,11 @@
 //! Enregistrement d'une session dans un fichier `.reallive` (JSON).
 use crate::i18n::t;
 use crate::multiview::Multiview;
-use crate::session::{Item, Session};
+use crate::outputs::Output;
+use crate::session::{Item, MixSetup, Session, View};
 use rl_engine::{
-    Command, Engine, InputConfig, InputId, OVERLAYS, OverlayConfig, Snapshot, SourceSpec, TransitionConfig,
-    VideoFormat,
+    Command, Engine, InputConfig, InputId, Mix, OVERLAYS, OverlayConfig, Snapshot, SourceSpec,
+    TransitionConfig, VideoFormat,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -42,6 +43,15 @@ pub struct Project {
     overlays: [OverlayConfig; OVERLAYS],
     #[serde(default)]
     multiview: Multiview,
+    /// Seconde réal.
+    #[serde(default)]
+    second: MixSetup,
+    #[serde(default)]
+    view: View,
+    #[serde(default)]
+    take_fade: bool,
+    #[serde(default)]
+    outputs: Vec<Output>,
 }
 
 impl Project {
@@ -68,9 +78,13 @@ impl Project {
                     config: i.config.clone(),
                 })
                 .collect(),
-            transition: session.transition,
-            overlays: session.overlays,
+            transition: session.mixes[0].transition,
+            overlays: session.mixes[0].overlays,
             multiview: session.multiview.clone(),
+            second: session.mixes[1],
+            view: session.view,
+            take_fade: session.take_fade,
+            outputs: session.outputs.clone(),
         }
     }
 
@@ -138,9 +152,12 @@ impl Project {
         for i in &self.inputs {
             engine.send(Command::Configure(i.id, Box::new(i.config.clone())));
         }
-        engine.send(Command::SetTransition(self.transition));
-        for (n, o) in self.overlays.iter().enumerate() {
-            engine.send(Command::SetOverlay(n, *o));
+        let mixes = [MixSetup { transition: self.transition, overlays: self.overlays }, self.second];
+        for (n, m) in mixes.iter().enumerate() {
+            engine.mix(n, Mix::SetTransition(m.transition));
+            for (i, o) in m.overlays.iter().enumerate() {
+                engine.mix(n, Mix::SetOverlay(i, *o));
+            }
         }
         *session = Session {
             items: self
@@ -148,17 +165,21 @@ impl Project {
                 .into_iter()
                 .map(|i| Item { id: i.id, spec: i.source, name: i.name, config: i.config })
                 .collect(),
-            transition: self.transition,
-            overlays: self.overlays,
+            mixes,
+            active: 0,
+            view: self.view,
+            take_fade: self.take_fade,
+            outputs: self.outputs,
             multiview: self.multiview,
         };
+        session.set_view(engine, self.view);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rl_engine::{Key, KeyMode, Layer, Placement, Playlist, TransitionKind};
+    use rl_engine::{Key, KeyMode, Layer, Placement, Playlist, Route, TransitionKind};
 
     fn sample(file: PathBuf) -> Project {
         let input = |id, source| SavedInput {
@@ -185,7 +206,28 @@ mod tests {
             transition: TransitionConfig { kind: TransitionKind::Push, ..Default::default() },
             overlays: Default::default(),
             multiview: Multiview::default(),
+            second: MixSetup {
+                transition: TransitionConfig { duration_ms: 1234, ..Default::default() },
+                ..Default::default()
+            },
+            view: View::Full,
+            take_fade: true,
+            outputs: vec![Output::sample(Route::Input(InputId(7)))],
         }
+    }
+
+    /// Un projet d'avant la double réal s'ouvre toujours.
+    #[test]
+    fn older_projects_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vieux.reallive");
+        let mut json = serde_json::to_value(sample("a.mp4".into())).unwrap();
+        for new in ["second", "view", "take_fade", "outputs"] {
+            json.as_object_mut().unwrap().remove(new).unwrap();
+        }
+        std::fs::write(&path, json.to_string()).unwrap();
+        let p = Project::load(&path).unwrap();
+        assert!(p.view == View::Single && p.outputs.is_empty() && p.transition.kind == TransitionKind::Push);
     }
 
     #[test]

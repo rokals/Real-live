@@ -7,7 +7,7 @@ use crate::textures::Textures;
 use crate::theme;
 use eframe::egui::{self, CursorIcon, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use rl_engine::{
-    Adjust, Command, Engine, InputConfig, InputId, Key, KeyMode, Layer, ListStatus, Placement, Playlist,
+    Adjust, Command, Engine, InputConfig, InputId, Key, KeyMode, Layer, ListStatus, Mix, Placement, Playlist,
     Snapshot, SourceSpec,
 };
 
@@ -128,13 +128,13 @@ impl Inspector {
             }
             Tab::Picture => placement_editor(ui, &mut config.placement),
             Tab::Layers => self.layers(ui, session, id, &mut config),
-            Tab::Key => self.key_editor(ui, engine, snap, id, &mut config.key),
+            Tab::Key => self.key_editor(ui, engine, session, snap, id, &mut config.key),
             Tab::Color => adjust_editor(ui, &mut config.adjust),
         });
-        if snap.preview != Some(id) {
+        if snap.mixes[session.active].preview != Some(id) {
             ui.separator();
             if ui.button(t("Montrer dans l'aperçu", "Show in preview")).clicked() {
-                engine.send(Command::Preview(Some(id)));
+                session.mix(engine, Mix::Preview(Some(id)));
             }
         }
         session.configure(engine, id, config);
@@ -144,6 +144,7 @@ impl Inspector {
         &mut self,
         ui: &mut egui::Ui,
         engine: &Engine,
+        session: &Session,
         snap: &Snapshot,
         id: InputId,
         key: &mut Key,
@@ -201,7 +202,7 @@ impl Inspector {
                     } else {
                         // Image brute, sans calques, pour viser juste.
                         self.pipette = Some(id);
-                        engine.send(Command::Preview(Some(id)));
+                        session.mix(engine, Mix::Preview(Some(id)));
                         engine.send(Command::Configure(id, Box::default()));
                     }
                 }
@@ -248,7 +249,8 @@ impl Inspector {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         }
         if let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked()) {
-            let color = textures.sample(&snap.preview_target, (p - screen.min) / screen.size());
+            let color =
+                textures.sample(&snap.mixes[session.active].preview_target, (p - screen.min) / screen.size());
             if let Some(item) = session.items.iter_mut().find(|i| i.id == id) {
                 item.config.key.color = color;
             }
@@ -347,7 +349,9 @@ impl Inspector {
         if self.pick(ui, screen, engine, session, snap, textures) {
             return;
         }
-        let Some(id) = self.selected.filter(|id| snap.preview == Some(*id)) else { return };
+        let Some(id) = self.selected.filter(|id| snap.mixes[session.active].preview == Some(*id)) else {
+            return;
+        };
         let Some(item) = session.items.iter().find(|i| i.id == id) else { return };
         let mut config = item.config.clone();
         let source = match self.tab {

@@ -40,6 +40,19 @@ impl SourceSpec {
     }
 }
 
+/// Nombre de réals indépendantes.
+pub const MIXES: usize = 2;
+
+/// Ce que montre une sortie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Route {
+    Program(usize),
+    Preview(usize),
+    /// Une entrée en permanence, quoi que fassent les programmes.
+    Input(InputId),
+    Black,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Playlist {

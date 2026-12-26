@@ -16,11 +16,15 @@ struct Rig {
 
 fn rig() -> Option<Rig> {
     let (device, queue) = rl_gpu::headless_device()?;
-    let engine = Engine::start(device.clone(), queue.clone(), VideoFormat::new(320, 180, 50, 1), || {});
+    let engine = Engine::start(device.clone(), queue.clone(), VideoFormat::new(320, 180, 50, 1), |_| {});
     Some(Rig { engine, device, queue })
 }
 
 impl Rig {
+    fn mix(&self, n: usize, c: Mix) {
+        self.engine.mix(n, c);
+    }
+
     fn send(&self, c: Command) {
         self.engine.send(c);
     }
@@ -43,7 +47,7 @@ impl Rig {
     fn pixels(&self, preview: bool) -> impl Fn(f32, f32) -> [u8; 3] + use<> {
         self.settle();
         let s = self.engine.snapshot();
-        let target = if preview { &s.preview_target } else { &s.program_target };
+        let target = if preview { &s.mixes[0].preview_target } else { &s.mixes[0].program_target };
         let px = rl_gpu::read_rgba(&self.device, &self.queue, target);
         move |x, y| {
             let i = ((y * 179.0) as usize * W + (x * 319.0) as usize) * 4;
@@ -54,8 +58,8 @@ impl Rig {
     /// Rouge à l'antenne, bleu en aperçu.
     fn red_and_blue(&self) -> (InputId, InputId) {
         let (a, b) = (self.engine.add(RED), self.engine.add(BLUE));
-        self.send(Command::CutTo(Some(a)));
-        self.send(Command::Preview(Some(b)));
+        self.mix(0, Mix::CutTo(Some(a)));
+        self.mix(0, Mix::Preview(Some(b)));
         (a, b)
     }
 
@@ -86,8 +90,8 @@ fn cut_swaps_preview_and_program() {
     let (a, b) = r.red_and_blue();
     near(r.pixels(false)(0.5, 0.5), [255, 0, 0]);
     near(r.pixels(true)(0.5, 0.5), [0, 0, 255]);
-    r.send(Command::Cut);
-    r.until("échange", |s| s.program == Some(b) && s.preview == Some(a));
+    r.mix(0, Mix::Cut);
+    r.until("échange", |s| s.mixes[0].program == Some(b) && s.mixes[0].preview == Some(a));
     near(r.pixels(false)(0.5, 0.5), [0, 0, 255]);
 }
 
@@ -95,15 +99,15 @@ fn cut_swaps_preview_and_program() {
 fn auto_takes_the_chosen_time_then_swaps() {
     let Some(r) = rig() else { return };
     let (a, b) = r.red_and_blue();
-    r.send(Command::SetTransition(TransitionConfig { duration_ms: 600, ..Default::default() }));
-    r.send(Command::Auto);
-    r.until("départ", |s| s.transition.is_some());
+    r.mix(0, Mix::SetTransition(TransitionConfig { duration_ms: 600, ..Default::default() }));
+    r.mix(0, Mix::Auto);
+    r.until("départ", |s| s.mixes[0].transition.is_some());
     let t = Instant::now();
-    r.until("arrivée", |s| s.transition.is_none());
+    r.until("arrivée", |s| s.mixes[0].transition.is_none());
     let took = t.elapsed().as_millis();
     assert!((500..3000).contains(&took), "{took} ms");
     let s = r.engine.snapshot();
-    assert_eq!((s.program, s.preview), (Some(b), Some(a)));
+    assert_eq!((s.mixes[0].program, s.mixes[0].preview), (Some(b), Some(a)));
 }
 
 #[test]
@@ -123,8 +127,8 @@ fn t_bar_holds_each_transition_halfway() {
         (Push, Down, blue, blue, blue),
         (Zoom, Left, red, red, red),
     ] {
-        r.send(Command::SetTransition(TransitionConfig { kind, direction, ..Default::default() }));
-        r.send(Command::TBar(0.5));
+        r.mix(0, Mix::SetTransition(TransitionConfig { kind, direction, ..Default::default() }));
+        r.mix(0, Mix::TBar(0.5));
         let at = r.pixels(false);
         near(at(0.1, 0.4), left);
         near(at(0.45, 0.1), top);
@@ -133,11 +137,11 @@ fn t_bar_holds_each_transition_halfway() {
             near(at(0.5, 0.5), blue);
         }
         // Ramenée à zéro : rien n'a changé.
-        r.send(Command::TBar(0.0));
+        r.mix(0, Mix::TBar(0.0));
         near(r.pixels(false)(0.5, 0.5), red);
     }
-    r.send(Command::TBar(0.3));
-    r.send(Command::TBar(1.0));
+    r.mix(0, Mix::TBar(0.3));
+    r.mix(0, Mix::TBar(1.0));
     near(r.pixels(false)(0.5, 0.5), blue);
 }
 
@@ -145,12 +149,12 @@ fn t_bar_holds_each_transition_halfway() {
 fn removing_the_incoming_input_keeps_the_program() {
     let Some(r) = rig() else { return };
     let (a, b) = r.red_and_blue();
-    r.send(Command::TBar(0.5));
-    r.until("transition", |s| s.transition.is_some());
+    r.mix(0, Mix::TBar(0.5));
+    r.until("transition", |s| s.mixes[0].transition.is_some());
     r.send(Command::Remove(b));
     r.until("retrait", |s| s.inputs.len() == 1);
     let s = r.engine.snapshot();
-    assert_eq!((s.program, s.preview, s.transition), (Some(a), None, None));
+    assert_eq!((s.mixes[0].program, s.mixes[0].preview, s.mixes[0].transition), (Some(a), None, None));
     near(r.pixels(false)(0.5, 0.5), [255, 0, 0]);
 }
 
@@ -186,26 +190,26 @@ fn overlay_and_black_cover_the_program() {
     r.red_and_blue();
     let green = r.engine.add(GREEN);
     let config = OverlayConfig { source: Some(green), placement: Placement::at(0.5, 0.9, 0.2), fade_ms: 0 };
-    r.send(Command::SetOverlay(2, config));
+    r.mix(0, Mix::SetOverlay(2, config));
     near(r.pixels(false)(0.5, 0.9), [255, 0, 0]);
-    r.send(Command::Overlay(2, true));
+    r.mix(0, Mix::Overlay(2, true));
     let at = r.pixels(false);
     near(at(0.5, 0.9), [0, 255, 0]);
     near(at(0.5, 0.5), [255, 0, 0]);
     // L'incrustation reste en place pendant une coupe.
-    r.send(Command::Cut);
+    r.mix(0, Mix::Cut);
     let at = r.pixels(false);
     near(at(0.5, 0.9), [0, 255, 0]);
     near(at(0.5, 0.5), [0, 0, 255]);
-    r.send(Command::FadeToBlack(true));
-    r.until("noir", |s| s.black.1 == 1.0);
+    r.mix(0, Mix::FadeToBlack(true));
+    r.until("noir", |s| s.mixes[0].black.1 == 1.0);
     let at = r.pixels(false);
     near(at(0.5, 0.9), [0, 0, 0]);
     near(at(0.5, 0.5), [0, 0, 0]);
     // L'aperçu, lui, reste visible pour préparer la suite.
     near(r.pixels(true)(0.5, 0.5), [255, 0, 0]);
-    r.send(Command::FadeToBlack(false));
-    r.until("retour", |s| s.black.1 == 0.0);
+    r.mix(0, Mix::FadeToBlack(false));
+    r.until("retour", |s| s.mixes[0].black.1 == 0.0);
 }
 
 #[test]
@@ -218,26 +222,29 @@ fn stinger_hides_the_cut() {
     let (a, b) = r.red_and_blue();
     let s = r.engine.add(SourceSpec::File(path));
     r.until("stinger prêt", |snap| snap.inputs.get(2).is_some_and(|i| i.aspect.is_some()));
-    r.send(Command::SetTransition(TransitionConfig {
-        kind: TransitionKind::Stinger,
-        stinger: Some(s),
-        // Large marge : les machines de la CI sont lentes.
-        stinger_cut_ms: 1500,
-        ..Default::default()
-    }));
+    r.mix(
+        0,
+        Mix::SetTransition(TransitionConfig {
+            kind: TransitionKind::Stinger,
+            stinger: Some(s),
+            // Large marge : les machines de la CI sont lentes.
+            stinger_cut_ms: 1500,
+            ..Default::default()
+        }),
+    );
     // Deux fois : il doit s'être rembobiné entre-temps.
     for (from, to, before, after) in [(a, b, [255, 0, 0], [0, 0, 255]), (b, a, [0, 0, 255], [255, 0, 0])] {
-        r.send(Command::Auto);
-        r.until("lecture", |s| s.transition.is_some_and(|p| p > 0.1));
+        r.mix(0, Mix::Auto);
+        r.until("lecture", |s| s.mixes[0].transition.is_some_and(|p| p > 0.1));
         let at = r.pixels(false);
         near(at(0.5, 0.5), [0, 255, 0]);
         near(at(0.05, 0.5), before);
-        assert_eq!(r.engine.snapshot().program, Some(from));
-        r.until("après la coupe", |s| s.transition.is_none_or(|p| p > 0.6));
+        assert_eq!(r.engine.snapshot().mixes[0].program, Some(from));
+        r.until("après la coupe", |s| s.mixes[0].transition.is_none_or(|p| p > 0.6));
         near(r.pixels(false)(0.05, 0.5), after);
-        r.until("fin", |s| s.transition.is_none());
+        r.until("fin", |s| s.mixes[0].transition.is_none());
         near(r.pixels(false)(0.5, 0.5), after);
-        assert_eq!(r.engine.snapshot().program, Some(to));
+        assert_eq!(r.engine.snapshot().mixes[0].program, Some(to));
     }
 }
 
@@ -245,13 +252,16 @@ fn stinger_hides_the_cut() {
 fn missing_stinger_still_changes_the_program() {
     let Some(r) = rig() else { return };
     let (_, b) = r.red_and_blue();
-    r.send(Command::SetTransition(TransitionConfig {
-        kind: TransitionKind::Stinger,
-        stinger: Some(InputId(99)),
-        ..Default::default()
-    }));
-    r.send(Command::Auto);
-    r.until("coupe de secours", |s| s.program == Some(b));
+    r.mix(
+        0,
+        Mix::SetTransition(TransitionConfig {
+            kind: TransitionKind::Stinger,
+            stinger: Some(InputId(99)),
+            ..Default::default()
+        }),
+    );
+    r.mix(0, Mix::Auto);
+    r.until("coupe de secours", |s| s.mixes[0].program == Some(b));
 }
 
 #[test]
@@ -267,19 +277,19 @@ fn videos_follow_what_is_on_air_but_obey_the_operator() {
     let v = r.engine.add(SourceSpec::File(path));
     r.until("ouverture", |s| s.inputs.get(2).is_some_and(|i| i.aspect.is_some()));
     // En aperçu, elle attend.
-    r.send(Command::Preview(Some(v)));
+    r.mix(0, Mix::Preview(Some(v)));
     r.settle();
     assert!(!r.media(v).playing);
-    r.send(Command::Auto);
-    r.until("départ dès le début du fondu", |s| s.transition.is_some() && s.inputs[2].on_air);
+    r.mix(0, Mix::Auto);
+    r.until("départ dès le début du fondu", |s| s.mixes[0].transition.is_some() && s.inputs[2].on_air);
     assert!(r.media(v).playing);
-    r.until("arrivée", |s| s.program == Some(v));
+    r.until("arrivée", |s| s.mixes[0].program == Some(v));
     // Une pause demandée à l'antenne est respectée.
     r.send(Command::Play(v, false));
     r.settle();
     assert!(!r.media(v).playing);
     r.send(Command::Play(v, true));
-    r.send(Command::CutTo(Some(a)));
+    r.mix(0, Mix::CutTo(Some(a)));
     r.settle();
     assert!(!r.media(v).playing);
 }
@@ -295,21 +305,23 @@ fn replacing_a_source_keeps_its_place_and_settings() {
     near(at(0.5, 0.5), [0, 255, 0]);
     near(at(0.1, 0.5), [0, 0, 0]);
     let s = r.engine.snapshot();
-    assert_eq!((s.program, s.inputs[0].id, s.inputs.len()), (Some(a), a, 2));
+    assert_eq!((s.mixes[0].program, s.inputs[0].id, s.inputs.len()), (Some(a), a, 2));
 }
 
 #[test]
 fn clear_then_restore_gives_back_the_same_numbers() {
     let Some(r) = rig() else { return };
     r.red_and_blue();
-    r.send(Command::TBar(0.4));
+    r.mix(0, Mix::TBar(0.4));
     r.send(Command::Clear);
-    r.until("vide", |s| s.inputs.is_empty() && s.program.is_none() && s.transition.is_none());
+    r.until("vide", |s| {
+        s.inputs.is_empty() && s.mixes[0].program.is_none() && s.mixes[0].transition.is_none()
+    });
     near(r.pixels(false)(0.5, 0.5), [0, 0, 0]);
     r.engine.restore(InputId(40), GREEN);
     // Les numéros suivants ne doivent pas entrer en collision.
     assert_eq!(r.engine.add(RED), InputId(41));
-    r.send(Command::CutTo(Some(InputId(40))));
+    r.mix(0, Mix::CutTo(Some(InputId(40))));
     near(r.pixels(false)(0.5, 0.5), [0, 255, 0]);
 }
 
@@ -325,7 +337,7 @@ fn a_live_source_goes_on_air_and_survives_a_cut_cable() {
     }));
     let signal = |s: &Snapshot| s.inputs.first().and_then(|i| i.live.clone()).map(|l| l.signal);
     r.until("signal", |s| signal(s) == Some(Signal::Live));
-    r.send(Command::CutTo(Some(id)));
+    r.mix(0, Mix::CutTo(Some(id)));
     r.until("coupure", |s| matches!(signal(s), Some(Signal::Lost(_))));
     // L'antenne garde la dernière image au lieu de passer au noir.
     let px = r.pixels(false)(0.5, 0.5);
@@ -367,7 +379,7 @@ fn playlist_runs_on_air_skips_bad_files_and_stops() {
     // Hors antenne, elle attend.
     std::thread::sleep(Duration::from_millis(900));
     assert_eq!((r.list(id).index, r.list(id).playing), (0, false));
-    r.send(Command::CutTo(Some(id)));
+    r.mix(0, Mix::CutTo(Some(id)));
     near(r.pixels(false)(0.5, 0.5), [255, 0, 0]);
     r.until_index(id, 1);
     r.until_index(id, 3);
@@ -389,7 +401,7 @@ fn playlist_loops_and_can_be_edited_live() {
     let blue = still(dir.path(), "c.png", "blue").unwrap();
     let id = list(&r, vec![red.clone(), green.clone()], 300, 0);
     r.send(Command::Loop(id, true));
-    r.send(Command::CutTo(Some(id)));
+    r.mix(0, Mix::CutTo(Some(id)));
     r.until_index(id, 1);
     r.until_index(id, 0);
     r.send(Command::Play(id, false));
@@ -422,7 +434,7 @@ fn slideshow_fades_without_a_dip() {
     // Même gris, mais carré : ses côtés doivent s'effacer, pas le centre.
     let c = video(dir.path(), "c.png", "-f lavfi -i color=0x808080:s=180x180 -frames:v 1").unwrap();
     let id = list(&r, vec![a, b, c], 200, 800);
-    r.send(Command::CutTo(Some(id)));
+    r.mix(0, Mix::CutTo(Some(id)));
     let grey = r.pixels(false)(0.5, 0.5);
     assert!(grey[0] > 100, "{grey:?}");
     let t = Instant::now();
@@ -430,4 +442,92 @@ fn slideshow_fades_without_a_dip() {
         near(r.pixels(false)(0.5, 0.5), grey);
     }
     near(r.pixels(false)(0.05, 0.5), [0, 0, 0]);
+}
+
+impl Rig {
+    /// Couleur au centre d'une sortie, une fois la commande passée.
+    fn output(&self, route: Route) -> [u8; 3] {
+        self.settle();
+        let snap = self.engine.snapshot();
+        let Some(target) = snap.route(route) else { return [0; 3] };
+        let (w, h) = (target.texture.width() as usize, target.texture.height() as usize);
+        let px = rl_gpu::read_rgba(&self.device, &self.queue, target);
+        px[(h / 2 * w + w / 2) * 4..][..3].try_into().unwrap()
+    }
+}
+
+#[test]
+fn two_programs_never_disturb_each_other() {
+    let Some(r) = rig() else { return };
+    let (red, blue) = r.red_and_blue();
+    let green = r.engine.add(GREEN);
+    r.settle();
+    // Éteinte, la seconde réal ne prend presque pas de mémoire.
+    assert_eq!(r.engine.snapshot().mixes[1].program_target.texture.width(), 16);
+    r.send(Command::SetDual(true));
+    r.mix(1, Mix::CutTo(Some(green)));
+    near(r.output(Route::Program(0)), [255, 0, 0]);
+    near(r.output(Route::Program(1)), [0, 255, 0]);
+    let s = r.engine.snapshot();
+    let on = |id| s.inputs.iter().find(|i| i.id == id).unwrap().programs;
+    assert_eq!((on(red), on(green), on(blue)), ([true, false], [false, true], [false, false]));
+    // Noir et coupe de l'une : l'autre ne bouge pas.
+    r.mix(1, Mix::FadeToBlack(true));
+    r.until("noir", |s| s.mixes[1].black.1 >= 1.0);
+    r.mix(1, Mix::Take(blue, false));
+    near(r.output(Route::Program(1)), [0, 0, 0]);
+    near(r.output(Route::Program(0)), [255, 0, 0]);
+    r.mix(0, Mix::Cut);
+    r.mix(1, Mix::FadeToBlack(false));
+    r.until("retour", |s| s.mixes[1].black.1 <= 0.0);
+    near(r.output(Route::Program(0)), [0, 0, 255]);
+    near(r.output(Route::Program(1)), [0, 0, 255]);
+    assert_eq!(r.engine.snapshot().mixes[1].preview, Some(green));
+}
+
+#[test]
+fn outputs_keep_what_they_were_given() {
+    let Some(r) = rig() else { return };
+    let (red, blue) = r.red_and_blue();
+    let green = r.engine.add(GREEN);
+    // Une sortie sur le programme 2 suffit à le faire tourner.
+    r.send(Command::SetRoutes(vec![Route::Program(0), Route::Program(1), Route::Input(green)]));
+    r.mix(1, Mix::CutTo(Some(blue)));
+    r.settle();
+    near(r.output(Route::Program(1)), [0, 0, 255]);
+    let s = r.engine.snapshot();
+    let green_info = s.inputs.iter().find(|i| i.id == green).unwrap();
+    assert!(green_info.on_air && green_info.programs == [false, false]);
+    // L'entrée fixe reste, en pleine définition, quoi que fasse la réal.
+    for id in [blue, red] {
+        r.mix(0, Mix::CutTo(Some(id)));
+        near(r.output(Route::Input(green)), [0, 255, 0]);
+    }
+    let (_, feed) = &r.engine.snapshot().feeds[0];
+    assert_eq!(feed.texture.width(), r.engine.snapshot().format.width);
+    r.send(Command::Remove(green));
+    near(r.output(Route::Input(green)), [0, 0, 0]);
+    r.send(Command::SetRoutes(vec![Route::Program(0)]));
+    r.settle();
+    assert!(!r.engine.snapshot().mixes[1].enabled);
+}
+
+#[test]
+fn direct_take_goes_back_and_forth() {
+    let Some(r) = rig() else { return };
+    let (red, blue) = r.red_and_blue();
+    let green = r.engine.add(GREEN);
+    r.mix(0, Mix::SetTransition(TransitionConfig { duration_ms: 400, ..Default::default() }));
+    r.mix(0, Mix::Take(green, true));
+    r.until("fondu", |s| s.mixes[0].transition.is_some());
+    // Repris en plein fondu : on part de ce qui arrivait.
+    r.mix(0, Mix::Take(blue, false));
+    r.settle();
+    let s = r.engine.snapshot();
+    assert_eq!((s.mixes[0].program, s.mixes[0].preview), (Some(blue), Some(green)));
+    r.mix(0, Mix::Take(blue, false));
+    r.mix(0, Mix::Cut);
+    r.settle();
+    assert_eq!(r.engine.snapshot().mixes[0].program, Some(green));
+    let _ = red;
 }

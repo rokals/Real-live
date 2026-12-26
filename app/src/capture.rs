@@ -5,9 +5,7 @@ use crate::session::Session;
 use crate::theme;
 use crossbeam_channel::{Receiver, unbounded};
 use eframe::egui::{self, RichText};
-use rl_engine::{
-    CaptureDevice, CaptureMode, CaptureSpec, Command, Driver, Engine, InputId, SourceSpec, media,
-};
+use rl_engine::{CaptureDevice, CaptureMode, CaptureSpec, Driver, Engine, InputId, Mix, SourceSpec, media};
 
 /// Ce que propose la fenêtre.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -363,7 +361,7 @@ impl CaptureDialog {
             Some(id) => session.replace(engine, id, spec),
             None => {
                 let id = session.add(engine, spec);
-                engine.send(Command::Preview(Some(id)));
+                session.mix(engine, Mix::Preview(Some(id)));
             }
         }
     }

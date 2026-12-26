@@ -4,13 +4,13 @@ use crate::files::{Files, Kind};
 use crate::i18n::t;
 use crate::icons::{self, Icon};
 use crate::inspector::Inspector;
-use crate::session::{Session, colors};
+use crate::session::{Session, View, colors};
 use crate::textures::Textures;
 use crate::theme;
 use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind, vec2};
 use rl_engine::{
-    Command, Driver, Engine, InputId, InputInfo, ListStatus, LiveStatus, MediaInfo, MediaKind, Phase, Signal,
-    Snapshot, SourceSpec, Status,
+    Command, Driver, Engine, InputId, InputInfo, ListStatus, LiveStatus, MIXES, MediaInfo, MediaKind, Mix,
+    Phase, Signal, Snapshot, SourceSpec, Status,
 };
 
 /// Ce que l'utilisateur demande depuis une vignette.
@@ -28,6 +28,7 @@ pub fn show(
     engine: &Engine,
     session: &mut Session,
     snap: &Snapshot,
+    view: View,
     files: &Files,
     capture: &mut CaptureDialog,
     inspector: &mut Inspector,
@@ -55,7 +56,7 @@ pub fn show(
             let hint = t("Fond noir pour assembler des calques", "Black base to stack layers on");
             if scene.on_hover_text(hint).clicked() {
                 let id = session.add(engine, SourceSpec::Scene);
-                engine.send(Command::Preview(Some(id)));
+                session.mix(engine, Mix::Preview(Some(id)));
                 inspector.open(id);
             }
             if ui.button(t("Mire animée", "Test bars")).clicked() {
@@ -71,7 +72,15 @@ pub fn show(
         });
         ui.colored_label(
             theme::MUTED,
-            t("Clic : aperçu · double-clic : à l'antenne", "Click: preview · double-click: on air"),
+            match (view, session.active) {
+                (View::Programs, 0) => {
+                    t("Clic : à l'antenne sur le programme 1", "Click: on air on program 1")
+                }
+                (View::Programs, _) => {
+                    t("Clic : à l'antenne sur le programme 2", "Click: on air on program 2")
+                }
+                _ => t("Clic : aperçu · double-clic : à l'antenne", "Click: preview · double-click: on air"),
+            },
         );
     });
     let mut removed = None;
@@ -80,7 +89,7 @@ pub fn show(
             for (n, item) in session.items.iter().enumerate() {
                 // Le moteur le découvre à l'image suivante.
                 let Some(info) = snap.inputs.iter().find(|i| i.id == item.id) else { continue };
-                match tile(ui, engine, n + 1, &item.name, info, snap, textures) {
+                match tile(ui, engine, session, view, n + 1, &item.name, info, snap, textures) {
                     Some(Action::Remove) => removed = Some(item.id),
                     Some(Action::Replace) if info.live.is_some() => {
                         if let SourceSpec::Capture(c) = &item.spec {
@@ -92,7 +101,7 @@ pub fn show(
                     }
                     Some(Action::Replace) => files.replace(ui.ctx(), item.id),
                     Some(Action::Tune) => {
-                        engine.send(Command::Preview(Some(item.id)));
+                        session.mix(engine, Mix::Preview(Some(item.id)));
                         inspector.open(item.id);
                     }
                     Some(Action::Select) => inspector.follow(item.id),
@@ -162,6 +171,8 @@ fn footer(ui: &mut egui::Ui, engine: &Engine, id: InputId, media: &Status, rect:
 fn tile(
     ui: &mut egui::Ui,
     engine: &Engine,
+    session: &Session,
+    view: View,
     number: usize,
     name: &str,
     input: &InputInfo,
@@ -189,10 +200,20 @@ fn tile(
     let tally = if input.on_air {
         Some(theme::LIVE)
     } else {
-        (snap.preview == Some(input.id)).then_some(theme::PREVIEW)
+        let previewed = view != View::Programs && snap.mixes[session.active].preview == Some(input.id);
+        previewed.then_some(theme::PREVIEW)
     };
     if let Some(color) = tally {
         p.rect_stroke(rect, theme::RADIUS, Stroke::new(3.0, color), StrokeKind::Inside);
+    }
+    if snap.mixes[1].enabled {
+        // Dans quel programme elle passe.
+        for n in (0..MIXES).filter(|n| input.programs[*n]) {
+            let at = Rect::from_min_size(top.min + vec2(6.0 + n as f32 * 22.0, 6.0), vec2(20.0, 20.0));
+            p.rect_filled(at, 4, theme::LIVE);
+            let font = FontId::proportional(13.0);
+            p.text(at.center(), egui::Align2::CENTER_CENTER, n + 1, font, theme::TEXT);
+        }
     }
     if let Some(live) = &input.live {
         let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
@@ -234,10 +255,10 @@ fn tile(
     }
     if response.clicked() {
         action = Some(Action::Select);
-        engine.send(Command::Preview(Some(input.id)));
+        session.pick(engine, view, input.id);
     }
-    if response.double_clicked() {
-        engine.send(Command::Cut);
+    if response.double_clicked() && view != View::Programs {
+        session.mix(engine, Mix::Cut);
     }
     response.context_menu(|ui| {
         if ui.button(t("Régler", "Adjust")).clicked() {

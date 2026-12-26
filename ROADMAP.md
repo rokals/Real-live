@@ -37,20 +37,23 @@ Règles valables pour toutes les versions :
 - [x] **0.3.5** Diaporamas, playlists
 - [x] **0.3.6** Page web comme source
 
-## Phase 4 — Audio (0.4.x)
+## Phase 4 — Double réal et sorties (0.4.x)
 
-- [ ] **0.4.0** Moteur audio, son des vidéos, synchro image/son, vumètres
-- [ ] **0.4.1** Entrées son (cartes, ASIO sous Windows)
-- [ ] **0.4.2** Bus et masters, solo, mute, son suivant l'image
-- [ ] **0.4.3** Égaliseur, compresseur, porte, limiteur, retard
+Avant l'audio : le son devra savoir quel programme il suit.
 
-## Phase 5 — Sorties (0.5.x)
+- [x] **0.4.0** Double réal (aperçu, transition, incrustations et noir propres à chacune), trois vues, sorties écran avec leur source : programme, aperçu ou entrée fixe
+- [ ] **0.4.1** Sorties NDI
+- [ ] **0.4.2** Sorties DeckLink et AJA, caméra virtuelle
 
-- [ ] **0.5.0** Sorties écran multiples, chacune avec sa source
-- [ ] **0.5.1** Enregistrement du programme (encodeurs matériels)
-- [ ] **0.5.2** Stream RTMP et SRT, reconnexion automatique
-- [ ] **0.5.3** Enregistrement ISO de chaque source, audio et vidéo
-- [ ] **0.5.4** Sortie NDI, sortie DeckLink, caméra virtuelle
+## Phase 5 — Audio et diffusion (0.5.x)
+
+- [ ] **0.5.0** Moteur audio, son des vidéos, synchro image/son, vumètres
+- [ ] **0.5.1** Entrées son (cartes, ASIO sous Windows)
+- [ ] **0.5.2** Bus et masters, solo, mute, son suivant l'image de chaque réal
+- [ ] **0.5.3** Égaliseur, compresseur, porte, limiteur, retard
+- [ ] **0.5.4** Enregistrement de chaque programme (encodeurs matériels)
+- [ ] **0.5.5** Stream RTMP et SRT, reconnexion automatique
+- [ ] **0.5.6** Enregistrement ISO de chaque source, audio et vidéo
 
 ## Phase 6 — Titrage et direct (0.6.x)
 
@@ -88,6 +91,6 @@ Appels vidéo à distance.
 
 - **NDI, DeckLink, AJA** : rien n'est redistribué, on parle au pilote ou au
   runtime installé sur la machine.
-- **ASIO** : licence à relire avant la 0.4.1.
+- **ASIO** : licence à relire avant la 0.5.1.
 - **H.264 logiciel** : x264 est sous GPL. Le FFmpeg livré est en LGPL, donc
   l'encodage passera par les encodeurs matériels ou OpenH264.

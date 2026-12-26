@@ -11,14 +11,14 @@ fn main() {
         VideoFormat::new(v[0], v[1], v[2], 1)
     });
     let (device, queue) = rl_gpu::headless_device().expect("GPU");
-    let e = Engine::start(device, queue, format, || {});
+    let e = Engine::start(device, queue, format, |_| {});
     let ids: Vec<_> = args.map(|f| e.add(SourceSpec::File(f.into()))).collect();
     for id in &ids {
         e.send(Command::Loop(*id, true));
         e.send(Command::Play(*id, true));
     }
     // La première est à l'antenne : c'est le rendu pleine résolution qui coûte.
-    e.send(Command::CutTo(ids.first().copied()));
+    e.mix(0, Mix::CutTo(ids.first().copied()));
     let start = Instant::now();
     let ram = || memory_stats::memory_stats().map_or(0, |m| m.physical_mem >> 20);
     while start.elapsed() < Duration::from_secs(seconds) {

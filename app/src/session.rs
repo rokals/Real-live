@@ -2,9 +2,12 @@
 //! seule autrice ; chaque changement est aussitôt transmis au moteur.
 use crate::i18n::t;
 use crate::multiview::Multiview;
+use crate::outputs::Output;
 use rl_engine::{
-    Command, Engine, InputConfig, InputId, OVERLAYS, OverlayConfig, Playlist, SourceSpec, TransitionConfig,
+    Command, Engine, InputConfig, InputId, MIXES, Mix, OVERLAYS, OverlayConfig, Playlist, Route, SourceSpec,
+    TransitionConfig,
 };
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub struct Item {
@@ -14,15 +17,68 @@ pub struct Item {
     pub config: InputConfig,
 }
 
+/// Écrans montrés au milieu de l'interface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum View {
+    /// Aperçu et programme : une seule réal.
+    #[default]
+    Single,
+    /// Les deux programmes, sans aperçu : un clic envoie à l'antenne.
+    Programs,
+    /// Aperçu de la réal aux commandes, et les deux programmes réduits.
+    Full,
+}
+
+/// Réglages d'une réal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MixSetup {
+    pub transition: TransitionConfig,
+    pub overlays: [OverlayConfig; OVERLAYS],
+}
+
 #[derive(Default)]
 pub struct Session {
     pub items: Vec<Item>,
-    pub transition: TransitionConfig,
-    pub overlays: [OverlayConfig; OVERLAYS],
+    pub mixes: [MixSetup; MIXES],
+    /// Réal aux commandes.
+    pub active: usize,
+    pub view: View,
+    /// En vue directe, un clic part avec la transition plutôt qu'en coupe.
+    pub take_fade: bool,
+    pub outputs: Vec<Output>,
     pub multiview: Multiview,
 }
 
 impl Session {
+    pub fn setup(&self) -> &MixSetup {
+        &self.mixes[self.active]
+    }
+
+    /// Commande de la réal aux commandes.
+    pub fn mix(&self, engine: &Engine, command: Mix) {
+        engine.mix(self.active, command);
+    }
+
+    /// Choix d'une entrée : en aperçu, ou droit à l'antenne en vue directe.
+    pub fn pick(&self, engine: &Engine, view: View, id: InputId) {
+        self.mix(
+            engine,
+            match view {
+                View::Programs => Mix::Take(id, self.take_fade),
+                _ => Mix::Preview(Some(id)),
+            },
+        );
+    }
+
+    pub fn set_view(&mut self, engine: &Engine, view: View) {
+        self.view = view;
+        if view == View::Single {
+            self.active = 0;
+        }
+        engine.send(Command::SetDual(view != View::Single));
+    }
+
     pub fn add(&mut self, engine: &Engine, spec: SourceSpec) -> InputId {
         let id = engine.add(spec.clone());
         self.items.push(Item { id, name: default_name(&spec), spec, config: InputConfig::default() });
@@ -87,33 +143,38 @@ impl Session {
             config.layers.retain(|l| l.source != id);
             self.configure(engine, user, config);
         }
-        let mut transition = self.transition;
-        transition.stinger.take_if(|s| *s == id);
-        self.set_transition(engine, transition);
-        for n in 0..OVERLAYS {
-            let mut config = self.overlays[n];
-            config.source.take_if(|s| *s == id);
-            self.set_overlay(engine, n, config);
+        for mix in 0..MIXES {
+            let mut transition = self.mixes[mix].transition;
+            transition.stinger.take_if(|s| *s == id);
+            self.set_transition(engine, mix, transition);
+            for n in 0..OVERLAYS {
+                let mut config = self.mixes[mix].overlays[n];
+                config.source.take_if(|s| *s == id);
+                self.set_overlay(engine, mix, n, config);
+            }
+        }
+        for o in self.outputs.iter_mut().filter(|o| o.route == Route::Input(id)) {
+            o.route = Route::Black;
         }
         self.multiview.forget(id);
         engine.send(Command::Remove(id));
     }
 
-    pub fn set_overlay(&mut self, engine: &Engine, n: usize, config: OverlayConfig) {
-        if config != self.overlays[n] {
+    pub fn set_overlay(&mut self, engine: &Engine, mix: usize, n: usize, config: OverlayConfig) {
+        if config != self.mixes[mix].overlays[n] {
             // Sans source, il n'y a plus rien à afficher : le bouton s'éteint.
             if config.source.is_none() {
-                engine.send(Command::Overlay(n, false));
+                engine.mix(mix, Mix::Overlay(n, false));
             }
-            self.overlays[n] = config;
-            engine.send(Command::SetOverlay(n, config));
+            self.mixes[mix].overlays[n] = config;
+            engine.mix(mix, Mix::SetOverlay(n, config));
         }
     }
 
-    pub fn set_transition(&mut self, engine: &Engine, config: TransitionConfig) {
-        if config != self.transition {
-            self.transition = config;
-            engine.send(Command::SetTransition(config));
+    pub fn set_transition(&mut self, engine: &Engine, mix: usize, config: TransitionConfig) {
+        if config != self.mixes[mix].transition {
+            self.mixes[mix].transition = config;
+            engine.mix(mix, Mix::SetTransition(config));
         }
     }
 }

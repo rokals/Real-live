@@ -2993,7 +2993,7 @@ dependencies = [
 
 [[package]]
 name = "real-live"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "crossbeam-channel",
  "eframe",
@@ -3118,21 +3118,21 @@ dependencies = [
 
 [[package]]
 name = "rl-aja"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "rl-core"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "rl-engine"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -3147,7 +3147,7 @@ dependencies = [
 
 [[package]]
 name = "rl-gpu"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "pollster",
@@ -3156,7 +3156,7 @@ dependencies = [
 
 [[package]]
 name = "rl-media"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "base64",
  "ffmpeg-next",
@@ -3173,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "rl-update"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "log",
@@ -4384,8 +4384,6 @@ dependencies = [
 [[package]]
 name = "wgpu-core"
 version = "30.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad661da2ee99f208c30090b585284b2ab5b8bf2358ddf2d2215592808ec62f1a"
 dependencies = [
  "arrayvec",
  "bit-set",

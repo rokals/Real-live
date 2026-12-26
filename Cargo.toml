@@ -1,9 +1,10 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "app"]
+exclude = ["vendor"]
 
 [workspace.package]
-version = "0.3.6"
+version = "0.4.0"
 edition = "2024"
 
 [workspace.dependencies]
@@ -21,6 +22,10 @@ log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 pollster = "1"
+
+# Voir vendor/README.md.
+[patch.crates-io]
+wgpu-core = { path = "vendor/wgpu-core" }
 
 [profile.dev.package."*"]
 opt-level = 2

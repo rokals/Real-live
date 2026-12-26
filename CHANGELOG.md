@@ -1,5 +1,17 @@
 # Journal des versions
 
+## 0.4.0
+
+Double réal et sorties.
+
+- Deux réals indépendantes, chacune avec son aperçu, sa transition, ses incrustations et son fondu au noir
+- Trois vues au choix : PVW · PGM, PGM 1 · PGM 2 (un clic envoie à l'antenne) et PVW · PGM 1 · PGM 2
+- Un clic sur un programme, ou la touche R, en prend les commandes
+- Bouton « Sorties » : jusqu'à huit, chacune vers un écran en plein écran ou une fenêtre
+- Chaque sortie montre un programme, un aperçu ou une entrée fixe en permanence
+- Une sortie continue quand l'interface est réduite, et attend si son écran est débranché
+- Corrigé : ouvrir le multiview pouvait faire planter le logiciel
+
 ## 0.3.6
 
 Page web.

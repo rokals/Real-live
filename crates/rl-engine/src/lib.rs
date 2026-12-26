@@ -3,13 +3,15 @@
 
 mod engine;
 mod input;
+mod mixer;
 mod model;
 mod playlist;
 mod pressure;
 mod transition;
 
-pub use engine::{Command, DEFAULT_BUDGET, Engine, Snapshot, Stats};
+pub use engine::{Command, DEFAULT_BUDGET, Engine, Snapshot, Stats, Viewer};
 pub use input::InputInfo;
+pub use mixer::{Mix, MixInfo};
 pub use model::*;
 pub use playlist::ListStatus;
 pub use rl_core::{FrameRate, VideoFormat};
