@@ -145,6 +145,7 @@ struct Playout : IDeckLinkOutput {
         const unsigned char* p = (unsigned char*)b + f->GetRowBytes() * 1079 + 1918 * 2;
         const std::string path = getenv("FAKE_DECKLINK_OUT"), temporary = path + ".tmp";
         FILE* o = fopen(temporary.c_str(), "w");
+        if (!o) return S_OK;  // Dossier déjà supprimé : l'essai est fini.
         fprintf(o, "%d %d %d %d %d %d", p[0], p[1], p[2], ++shown, left.load(), right.load());
         fclose(o);
         rename(temporary.c_str(), path.c_str());

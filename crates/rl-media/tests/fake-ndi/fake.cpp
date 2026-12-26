@@ -100,6 +100,7 @@ void NDIlib_send_send_video_v2(NDIlib_send_instance_t s, const NDIlib_video_fram
     const uint8_t* p = v->p_data + v->yres / 2 * v->line_stride_in_bytes + v->xres / 2 * 4;
     std::string temporary = s->file + ".tmp";
     FILE* f = fopen(temporary.c_str(), "w");
+    if (!f) return;  // Dossier déjà supprimé : l'essai est fini.
     fprintf(f, "%d %d %d %d %d %d %d %u %d %d %ld", v->xres, v->yres, v->frame_rate_N, v->frame_rate_D, p[0], p[1], p[2], ++n,
             s->left, s->right, s->samples);
     fclose(f);
