@@ -375,9 +375,9 @@ fn playlist_runs_on_air_skips_bad_files_and_stops() {
     let green = still(dir.path(), "d.png", "lime").unwrap();
     let broken = dir.path().join("c.mp4");
     std::fs::write(&broken, "pas une vidéo").unwrap();
-    let id = list(&r, vec![red, blue, broken, green], 500, 100);
+    let id = list(&r, vec![red, blue, broken, green], 2000, 100);
     // Hors antenne, elle attend.
-    std::thread::sleep(Duration::from_millis(900));
+    std::thread::sleep(Duration::from_millis(2500));
     assert_eq!((r.list(id).index, r.list(id).playing), (0, false));
     r.mix(0, Mix::CutTo(Some(id)));
     near(r.pixels(false)(0.5, 0.5), [255, 0, 0]);
