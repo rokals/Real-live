@@ -1,9 +1,12 @@
+use crate::adder::Adder;
 use crate::capture::CaptureDialog;
 use crate::console::{self, Console};
+use crate::details;
 use crate::files::{self, Choice, Files};
 use crate::i18n::t;
 use crate::inputs;
-use crate::inspector::Inspector;
+use crate::inspector::{Ask, Inspector};
+use crate::loudness::Levels;
 use crate::mixer::Mixer;
 use crate::multiview;
 use crate::outputs::{Outputs, Windows};
@@ -30,6 +33,8 @@ pub struct App {
     session: Session,
     mixer: Mixer,
     inspector: Inspector,
+    adder: Adder,
+    levels: Levels,
     settings: Settings,
     panel: Panel,
     updater: Updater,
@@ -103,6 +108,8 @@ impl App {
             session,
             mixer: Mixer::default(),
             inspector: Inspector::default(),
+            adder: Adder::default(),
+            levels: Levels::default(),
             settings,
             panel: Panel::new(format!("{} · {:?}", info.name, info.backend)),
             updater: Updater::new(&cc.egui_ctx),
@@ -180,10 +187,16 @@ impl App {
                 if ui.add(sound).clicked() {
                     self.console.toggle(ui.ctx());
                 }
+                let inspector =
+                    egui::Button::selectable(self.inspector.is_open(), t("Inspecteur", "Inspector"));
+                if ui.add(inspector).clicked() {
+                    self.inspector.toggle(snap.mixes[self.session.active].preview);
+                }
                 self.outputs.button(ui, &self.session);
                 // Petite fenêtre : les mesures restent dans les réglages.
-                if ui.available_width() > 290.0 {
-                    self.stats(ui, snap);
+                let room = ui.available_width();
+                if room > 150.0 {
+                    self.stats(ui, snap, room > 290.0);
                 }
             });
         });
@@ -270,8 +283,8 @@ impl App {
                         t("Fichiers introuvables :", "Missing files:"),
                         missing.join("\n"),
                         t(
-                            "Clic droit sur la vignette, puis « Changer de fichier ». Pour une playlist : « Régler », onglet Liste.",
-                            "Right-click the tile, then “Change file”. For a playlist: “Adjust”, List tab."
+                            "Clic droit sur la vignette, puis « Changer de fichier ». Pour une playlist : « Régler », section Liste.",
+                            "Right-click the tile, then “Change file”. For a playlist: “Adjust”, List section."
                         )
                     ));
                 }
@@ -369,18 +382,20 @@ impl App {
         }
     }
 
-    fn stats(&self, ui: &mut egui::Ui, snap: &Snapshot) {
+    fn stats(&self, ui: &mut egui::Ui, snap: &Snapshot, all: bool) {
         let s = snap.stats;
         if !self.engine.is_alive() {
             ui.colored_label(theme::LIVE, t("MOTEUR ARRÊTÉ", "ENGINE STOPPED"));
             return;
         }
-        let ram = memory_stats::memory_stats().map_or(0, |m| m.physical_mem / (1 << 20));
-        ui.colored_label(theme::MUTED, format!("{ram} Mo"));
-        let budget = 1000.0 / snap.format.rate.fps() as f32;
-        let busy = if s.work_ms_max > budget { theme::WARN } else { theme::MUTED };
-        ui.colored_label(busy, format!("{:.1} ms", s.work_ms))
-            .on_hover_text(format!("max {:.1} ms / {budget:.1} ms", s.work_ms_max));
+        if all {
+            let ram = memory_stats::memory_stats().map_or(0, |m| m.physical_mem / (1 << 20));
+            ui.colored_label(theme::MUTED, format!("{ram} Mo"));
+            let budget = 1000.0 / snap.format.rate.fps() as f32;
+            let busy = if s.work_ms_max > budget { theme::WARN } else { theme::MUTED };
+            ui.colored_label(busy, format!("{:.1} ms", s.work_ms))
+                .on_hover_text(format!("max {:.1} ms / {budget:.1} ms", s.work_ms_max));
+        }
         let lost = if s.dropped > 0 { theme::WARN } else { theme::MUTED };
         ui.colored_label(lost, format!("{} {}", s.dropped, t("perdues", "dropped")));
         ui.label(format!("{:.2} {}", s.fps, t("i/s", "fps")));
@@ -441,14 +456,21 @@ impl eframe::App for App {
         let before = self.settings.clone();
         // Régler une image demande de la voir en aperçu.
         let view = match self.session.view {
-            View::Programs if self.inspector.is_open() => View::Full,
+            View::Programs if self.inspector.is_busy() => View::Full,
             v => v,
         };
         self.shortcuts(&ctx, &snap, view);
         for choice in self.files.collect(&ctx) {
             match choice {
-                Choice::Add(p) => _ = self.session.add_file(&self.engine, p),
-                Choice::Replace(id, p) => self.session.replace(&self.engine, id, SourceSpec::File(p)),
+                Choice::Add(p) => {
+                    self.settings.remember_media(&p);
+                    let id = self.session.add_file(&self.engine, p);
+                    self.inspector.follow(id);
+                }
+                Choice::Replace(id, p) => {
+                    self.settings.remember_media(&p);
+                    self.session.replace(&self.engine, id, SourceSpec::File(p));
+                }
                 Choice::List(Some(id), f) => self.session.extend_list(&self.engine, id, f),
                 Choice::List(None, files) => {
                     let list = SourceSpec::List(Playlist { files, ..Default::default() });
@@ -467,7 +489,32 @@ impl eframe::App for App {
             self.top_bar(ui, &snap);
             ui.add_space(4.0);
         });
-        egui::Panel::bottom("inputs").exact_size(212.0).show(ui, |ui| {
+        if self.inspector.is_open() {
+            let mut context = details::Context {
+                snap: &snap,
+                files: &self.files,
+                settings: &mut self.settings,
+                levels: &mut self.levels,
+            };
+            let (engine, session, inspector) = (&self.engine, &mut self.session, &mut self.inspector);
+            let ask = if context.settings.inspector_apart {
+                inspector.window(&ctx, engine, session, &mut context)
+            } else {
+                let panel = egui::Panel::right("inspector").resizable(false).exact_size(340.0);
+                panel
+                    .show(ui, |ui| {
+                        ui.add_space(6.0);
+                        inspector.show(ui, engine, session, &mut context)
+                    })
+                    .inner
+            };
+            if let Some(Ask::Replace(id)) = ask
+                && let Some(item) = self.session.items.iter().find(|i| i.id == id)
+            {
+                inputs::replace(&ctx, item, &self.files, &mut self.capture);
+            }
+        }
+        let inputs = egui::Panel::bottom("inputs").exact_size(212.0).show(ui, |ui| {
             ui.add_space(6.0);
             inputs::show(
                 ui,
@@ -478,14 +525,18 @@ impl eframe::App for App {
                 &self.files,
                 &mut self.capture,
                 &mut self.inspector,
+                &mut self.adder,
                 &mut self.textures,
             );
         });
-        if self.inspector.is_open() {
-            egui::Panel::right("inspector").resizable(false).exact_size(310.0).show(ui, |ui| {
-                ui.add_space(6.0);
-                self.inspector.show(ui, &self.engine, &mut self.session, &snap, &self.files);
-            });
+        let above = inputs.response.rect.top();
+        let recent = &self.settings.media;
+        let added = self.adder.show(&ctx, above, &self.engine, &mut self.session, &self.files, recent);
+        if let Some(added) = added {
+            self.inspector.follow(added.id);
+            if added.microphone {
+                self.console.open(&ctx);
+            }
         }
         if self.console.open {
             let panel = egui::Panel::right("console").resizable(true).default_size(300.0);
@@ -510,9 +561,8 @@ impl eframe::App for App {
         self.outputs.panel(&ctx, &mut self.session, &snap);
         self.outputs.update(&ctx, frame, &self.engine, &mut self.session);
         self.console.window(&ctx, &self.engine, &mut self.session, &snap);
-        if self.capture.show(&ctx, &self.engine, &mut self.session) {
-            self.console.open(&ctx);
-        }
+        self.capture.show(&ctx, &self.engine, &mut self.session);
+        self.levels.update(&ctx, &self.engine, &mut self.session);
         self.updater.window(&ctx);
         if self.updater.take_restart() {
             self.leave(Leave::Restart, &snap);

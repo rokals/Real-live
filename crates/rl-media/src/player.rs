@@ -17,6 +17,42 @@ pub enum MediaKind {
     Audio,
 }
 
+/// Piste son d'un fichier.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundInfo {
+    pub codec: String,
+    pub rate: u32,
+    pub channels: u32,
+    /// Pistes son du fichier ; seule la principale est jouée.
+    pub tracks: usize,
+}
+
+/// Morceau du fichier à jouer, en secondes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    pub start: f64,
+    /// Infini : jusqu'au bout.
+    pub end: f64,
+}
+
+/// Plus court morceau que l'on peut lire en boucle.
+pub const SHORTEST: f64 = 0.2;
+
+impl Default for Range {
+    fn default() -> Self {
+        Self { start: 0.0, end: f64::INFINITY }
+    }
+}
+
+impl Range {
+    /// Zéro à la fin veut dire « jusqu'au bout ».
+    pub fn new(start: f64, end: f64) -> Self {
+        let start = if start.is_finite() { start.max(0.0) } else { 0.0 };
+        let end = if end > 0.0 { end.max(start + SHORTEST) } else { f64::INFINITY };
+        Self { start, end }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaInfo {
     pub kind: MediaKind,
@@ -32,6 +68,15 @@ pub struct MediaInfo {
     pub codec: String,
     /// Décodage confié à la carte graphique (demandé et accepté).
     pub hardware: bool,
+    /// Format du fichier, comme « mov » ou « matroska ».
+    pub container: String,
+    /// Débit total, en bits par seconde ; 0 si inconnu.
+    pub bitrate: u64,
+    /// Poids du fichier, en octets.
+    pub bytes: u64,
+    /// Format des pixels, comme « yuv420p10le ».
+    pub pixels: String,
+    pub sound: Option<SoundInfo>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +94,7 @@ pub struct Status {
     pub ended: bool,
     /// Position dans le média, en secondes.
     pub position: f64,
+    pub range: Range,
     /// Fois où une image attendue n'était pas prête.
     pub late: u64,
     pub info: Option<Arc<MediaInfo>>,
@@ -71,6 +117,9 @@ pub(crate) struct State {
     /// Change à chaque recherche : les images de l'ancienne sont jetées.
     pub generation: u64,
     pub seek_to: f64,
+    pub range: Range,
+    /// Diviseur de définition : 1, 2 ou 4.
+    pub reduce: u32,
     pub playing: bool,
     pub looping: bool,
     pub eof: bool,
@@ -94,6 +143,7 @@ pub struct Player {
     info: Option<Arc<MediaInfo>>,
     playing: bool,
     looping: bool,
+    range: Range,
     ended: bool,
     /// La prochaine image s'affiche dès qu'elle arrive, même à l'arrêt.
     waiting_first: bool,
@@ -115,6 +165,8 @@ impl Player {
                 info: None,
                 generation: 0,
                 seek_to: 0.0,
+                range: Range::default(),
+                reduce: 1,
                 playing: false,
                 looping: false,
                 eof: false,
@@ -138,6 +190,7 @@ impl Player {
             info: None,
             playing: false,
             looping: false,
+            range: Range::default(),
             ended: false,
             waiting_first: true,
             next_seek: None,
@@ -152,7 +205,7 @@ impl Player {
 
     pub fn set_playing(&mut self, playing: bool) {
         if playing && self.ended {
-            self.seek(0.0);
+            self.rewind();
         }
         self.playing = playing;
         self.shared.state.lock().unwrap().playing = playing;
@@ -166,16 +219,48 @@ impl Player {
         self.shared.wake.notify_all();
     }
 
+    /// Retour au point de départ.
+    pub fn rewind(&mut self) {
+        self.seek(self.range.start);
+    }
+
+    /// Ne joue que ce morceau. La position reste, si elle est dedans.
+    pub fn set_range(&mut self, range: Range) {
+        if range == self.range {
+            return;
+        }
+        let at_start = self.position <= self.range.start + 1e-3;
+        self.range = range;
+        self.sound.set_range(range);
+        self.shared.state.lock().unwrap().range = range;
+        self.seek(if at_start { range.start } else { self.position });
+    }
+
+    /// Définition réduite pour économiser la mémoire et la carte graphique.
+    pub fn set_reduce(&mut self, by: u32) {
+        let mut s = self.shared.state.lock().unwrap();
+        if std::mem::replace(&mut s.reduce, by) != by {
+            drop(s);
+            if self.info.as_ref().is_some_and(|i| i.kind == MediaKind::Video) {
+                self.seek(self.position);
+            }
+        }
+    }
+
     pub fn seek(&mut self, to: f64) {
         if !self.is_video() && !self.is_sound() {
             return;
         }
-        let to = to.max(0.0);
+        let to = to.max(self.range.start);
+        // Au point de fin, on montre la dernière image du morceau.
+        let to = if to >= self.range.end { (self.range.end - 0.04).max(self.range.start) } else { to };
         self.ended = false;
         self.position = to;
         self.sound.cue(to);
-        if self.is_sound() {
+        if self.is_sound() || self.info.is_none() {
             self.clock = to;
+        }
+        if self.is_sound() {
             return;
         }
         if self.waiting_first && self.info.is_some() {
@@ -263,11 +348,12 @@ impl Player {
             self.clock += dt;
         }
         let duration = self.info.as_ref().map_or(0.0, |i| i.duration);
-        if self.playing && duration > 0.0 && self.clock >= duration {
-            if self.looping {
-                self.clock -= duration;
+        let (start, end) = (self.range.start, self.range.end.min(duration));
+        if self.playing && duration > 0.0 && self.clock >= end {
+            if self.looping && end > start {
+                self.clock -= end - start;
             } else {
-                self.clock = duration;
+                self.clock = end;
                 (self.playing, self.ended) = (false, true);
             }
         }
@@ -298,6 +384,10 @@ impl Player {
         self.info.as_ref().is_none_or(|i| i.kind == MediaKind::Video)
     }
 
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
     pub fn info(&self) -> Option<&Arc<MediaInfo>> {
         self.info.as_ref()
     }
@@ -309,6 +399,7 @@ impl Player {
             looping: self.looping,
             ended: self.ended,
             position: self.position,
+            range: self.range,
             late: self.late,
             info: self.info.clone(),
         }

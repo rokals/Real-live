@@ -1,5 +1,6 @@
 //! Piste son d'un fichier. Elle a son propre fil et suit la position de
 //! l'image : c'est toujours l'image qui commande.
+use crate::player::Range;
 use ffmpeg_next::software::resampling;
 use ffmpeg_next::{Error, Packet, codec, ffi, format, frame, media};
 use rl_audio::{Declick, Frame, RATE, SILENCE};
@@ -30,6 +31,7 @@ struct State {
     queue: VecDeque<Chunk>,
     generation: u64,
     seek_to: f64,
+    range: Range,
     looping: bool,
     stop: bool,
     /// Le fichier a bien une piste son.
@@ -82,6 +84,11 @@ impl Track {
     pub fn set_looping(&self, on: bool) {
         self.shared.state.lock().unwrap().looping = on;
         self.shared.wake.notify_all();
+    }
+
+    /// À suivre d'un `cue`, qui l'applique.
+    pub fn set_range(&self, range: Range) {
+        self.shared.state.lock().unwrap().range = range;
     }
 
     /// Prépare le son à cet endroit, pour qu'il parte sans délai.
@@ -173,7 +180,7 @@ impl Track {
                 let Some(next) = s.queue.front() else { break };
                 if next.time < cursor - TOLERANCE {
                     // Tour de boucle suivant : on enchaîne sans blanc.
-                    self.base = 0.0;
+                    self.base = s.range.start;
                 } else if next.time > cursor + 0.002 {
                     break;
                 }
@@ -234,6 +241,57 @@ impl Resampler {
     }
 }
 
+/// Niveau d'un fichier, ou d'un morceau : (LUFS, crête en facteur). Lit tout le son :
+/// à faire sur un fil à part. `progress` reçoit l'instant atteint et rend faux
+/// pour abandonner.
+pub fn measure(
+    path: &Path,
+    range: Range,
+    mut progress: impl FnMut(f64) -> bool,
+) -> Result<Option<(f32, f32)>, Error> {
+    let mut input = format::input(path)?;
+    let stream = input.streams().best(media::Type::Audio).ok_or(Error::StreamNotFound)?;
+    let (index, base) = (stream.index(), f64::from(stream.time_base()));
+    let mut decoder = codec::context::Context::from_parameters(stream.parameters())?.decoder().audio()?;
+    for mut s in input.streams_mut() {
+        if s.index() != index {
+            // SAFETY: champ prévu pour être écrit par l'appelant.
+            unsafe { (*s.as_mut_ptr()).discard = ffi::AVDiscard::AVDISCARD_ALL };
+        }
+    }
+    if range.start > 0.0 {
+        rewind(&mut input, &mut decoder, range.start);
+    }
+    let (mut resampler, mut loudness) = (Resampler::default(), rl_audio::Loudness::default());
+    let mut raw = frame::Audio::empty();
+    loop {
+        let mut packet = Packet::empty();
+        let ended = match packet.read(&mut input) {
+            Ok(()) if packet.stream() == index => {
+                let _ = decoder.send_packet(&packet);
+                false
+            }
+            Ok(()) => continue,
+            Err(_) => decoder.send_eof().map(|_| true).unwrap_or(true),
+        };
+        let mut over = ended;
+        while decoder.receive_frame(&mut raw).is_ok() {
+            let time = raw.timestamp().map_or(range.start, |t| t as f64 * base);
+            let frames = resampler.run(&mut raw)?;
+            if time >= range.end || !progress(time) {
+                over = true;
+                break;
+            }
+            if time >= range.start {
+                loudness.feed(&frames);
+            }
+        }
+        if over {
+            return Ok(loudness.integrated().map(|l| (l, loudness.peak)));
+        }
+    }
+}
+
 fn decode(path: &Path, shared: &Shared) -> Result<(), Error> {
     let mut input = format::input(path)?;
     let cover = format::stream::Disposition::ATTACHED_PIC;
@@ -258,6 +316,7 @@ fn decode(path: &Path, shared: &Shared) -> Result<(), Error> {
     let mut resampler = Resampler::default();
     let mut generation = 0;
     let mut target = 0.0;
+    let mut range = Range::default();
     // Instant de la suite ; suivi à l'échantillon près, les horodatages arrondis
     // de certains fichiers hacheraient le son.
     let mut next: Option<f64> = None;
@@ -273,6 +332,8 @@ fn decode(path: &Path, shared: &Shared) -> Result<(), Error> {
                 if s.generation != generation {
                     generation = s.generation;
                     s.tail = s.seek_to;
+                    s.end = None;
+                    range = s.range;
                     break Some(s.seek_to);
                 }
                 if s.queue.iter().map(|c| c.frames.len()).sum::<usize>() < AHEAD {
@@ -286,7 +347,7 @@ fn decode(path: &Path, shared: &Shared) -> Result<(), Error> {
             (target, next) = (to, None);
         }
         let mut packet = Packet::empty();
-        let ended = match packet.read(&mut input) {
+        let mut ended = match packet.read(&mut input) {
             Ok(()) if packet.stream() == index => {
                 if let Err(e) = decoder.send_packet(&packet) {
                     log::debug!("paquet son ignoré : {e}");
@@ -307,10 +368,22 @@ fn decode(path: &Path, shared: &Shared) -> Result<(), Error> {
                 (None, t) => t.unwrap_or(target),
             };
             let frames = resampler.run(&mut raw)?;
-            let chunk = Chunk { time, frames };
-            next = Some(chunk.end());
+            let mut chunk = Chunk { time, frames };
+            next = Some(chunk.end().min(range.end));
+            // Au-delà du point de fin, le fichier est fini pour nous.
+            let keep = ((range.end - time).max(0.0) * RATE as f64).round();
+            if keep <= chunk.frames.len() as f64 {
+                chunk.frames.truncate(keep as usize);
+                ended = true;
+            }
             if chunk.frames.is_empty() || chunk.end() <= target {
                 continue;
+            }
+            // Le tour de boucle reprend pile au point de départ.
+            if target == range.start && chunk.time < target {
+                let extra = ((target - chunk.time) * RATE as f64).round() as usize;
+                chunk.frames.drain(..extra.min(chunk.frames.len()));
+                chunk.time = target;
             }
             let mut s = shared.state.lock().unwrap();
             if s.generation == generation {
@@ -324,15 +397,16 @@ fn decode(path: &Path, shared: &Shared) -> Result<(), Error> {
         // Fin du fichier : on attend, ou on repart pour un tour.
         let mut s = shared.state.lock().unwrap();
         s.end = next.or(s.end).or(Some(target));
-        let empty = next.is_none() && target == 0.0;
+        let empty = next.is_none() && target == range.start;
         loop {
             if s.stop || s.generation != generation {
                 break;
             }
             if s.looping && !empty {
                 drop(s);
-                rewind(&mut input, &mut decoder, start);
-                (target, next) = (0.0, None);
+                target = range.start;
+                rewind(&mut input, &mut decoder, target + start);
+                next = None;
                 break;
             }
             s = shared.wake.wait(s).unwrap();

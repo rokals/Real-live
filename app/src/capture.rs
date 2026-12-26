@@ -1,6 +1,7 @@
 //! Choix d'une source en direct : carte, webcam, NDI, micro, écran, flux
 //! réseau ou page web.
 use crate::i18n::t;
+use crate::icons::Icon;
 use crate::session::Session;
 use crate::theme;
 use crossbeam_channel::{Receiver, unbounded};
@@ -22,8 +23,6 @@ pub enum Live {
 }
 
 impl Live {
-    pub const ALL: [Self; 5] = [Self::Device, Self::Sound, Self::Screen, Self::Network, Self::Web];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Device => t("Capture (carte, webcam, NDI)", "Capture (card, webcam, NDI)"),
@@ -31,6 +30,16 @@ impl Live {
             Self::Screen => t("Écran ou fenêtre", "Screen or window"),
             Self::Network => t("Flux réseau (SRT, RTMP, RTSP)", "Network stream (SRT, RTMP, RTSP)"),
             Self::Web => t("Page web", "Web page"),
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::Device => Icon::Camera,
+            Self::Sound => Icon::Mic,
+            Self::Screen => Icon::Screen,
+            Self::Network => Icon::Network,
+            Self::Web => Icon::Web,
         }
     }
 
@@ -156,11 +165,28 @@ impl CaptureDialog {
         }
     }
 
-    /// Rend vrai si une entrée son vient d'être ajoutée.
-    pub fn show(&mut self, ctx: &egui::Context, engine: &Engine, session: &mut Session) -> bool {
+    /// Fenêtre pour changer la source d'une entrée.
+    pub fn show(&mut self, ctx: &egui::Context, engine: &Engine, session: &mut Session) {
         if !self.open {
-            return false;
+            return;
         }
+        let mut open = true;
+        let mut done = false;
+        egui::Window::new(self.kind.label())
+            .id(egui::Id::unique("live source"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                done = self.content(ui, engine, session).is_some();
+            });
+        self.open = open && !done;
+    }
+
+    /// Choix d'une source. Rend l'entrée une fois la source validée.
+    pub fn content(&mut self, ui: &mut egui::Ui, engine: &Engine, session: &mut Session) -> Option<InputId> {
         if let Some(list) = self.listing.as_ref().and_then(|r| r.try_recv().ok()) {
             (self.devices, self.listing) = (list, None);
         }
@@ -171,44 +197,30 @@ impl CaptureDialog {
             (self.microphones, self.hearing) = (list, None);
             self.guess_sound();
         }
-        let mut open = true;
-        let mut done = false;
-        let mut sound = false;
-        egui::Window::new(self.kind.label())
-            .id(egui::Id::unique("live source"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_width(440.0);
-                match self.kind {
-                    Live::Network => self.address(ui),
-                    Live::Web => self.page(ui),
-                    _ => self.device_list(ui, session),
-                }
-                if self.chosen.is_some() {
-                    if self.kind != Live::Network && self.kind != Live::Web {
-                        ui.separator();
-                    }
-                    if self.kind == Live::Device {
-                        self.mode_list(ui);
-                    }
-                    self.sound_choice(ui);
-                    ui.add_space(6.0);
-                    let label =
-                        if self.replacing.is_some() { t("Appliquer", "Apply") } else { t("Ajouter", "Add") };
-                    if ui.button(RichText::new(label).strong()).clicked() {
-                        sound = self.confirm(engine, session);
-                        done = true;
-                    }
-                }
-                if self.kind == Live::Device {
-                    self.ndi_note(ui);
-                }
-            });
-        self.open = open && !done;
-        sound
+        let mut done = None;
+        match self.kind {
+            Live::Network => self.address(ui),
+            Live::Web => self.page(ui),
+            _ => self.device_list(ui, session),
+        }
+        if self.chosen.is_some() {
+            if self.kind != Live::Network && self.kind != Live::Web {
+                ui.separator();
+            }
+            if self.kind == Live::Device {
+                self.mode_list(ui);
+            }
+            self.sound_choice(ui);
+            ui.add_space(6.0);
+            let label = if self.replacing.is_some() { t("Appliquer", "Apply") } else { t("Ajouter", "Add") };
+            if ui.button(RichText::new(label).strong()).clicked() {
+                done = self.confirm(engine, session);
+            }
+        }
+        if self.kind == Live::Device {
+            self.ndi_note(ui);
+        }
+        done
     }
 
     fn page(&mut self, ui: &mut egui::Ui) {
@@ -384,15 +396,16 @@ impl CaptureDialog {
                 None => t("Automatique", "Automatic").to_string(),
             };
             let text = self.mode.as_ref().map_or(auto.clone(), CaptureMode::label);
-            egui::ComboBox::from_id_salt("capture mode").width(320.0).truncate().selected_text(text).show_ui(
-                ui,
-                |ui| {
+            egui::ComboBox::from_id_salt("capture mode")
+                .width(ui.available_width().min(320.0))
+                .truncate()
+                .selected_text(text)
+                .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.mode, None, auto);
                     for m in &self.modes {
                         ui.selectable_value(&mut self.mode, Some(m.clone()), m.label());
                     }
-                },
-            );
+                });
             if self.probing.is_some() {
                 ui.spinner();
             }
@@ -417,7 +430,7 @@ impl CaptureDialog {
                 let none = t("Aucun", "None");
                 let text = self.sound.as_ref().map_or(none, |s| &s.name).to_string();
                 egui::ComboBox::from_id_salt("capture sound")
-                    .width(320.0)
+                    .width(ui.available_width().min(320.0))
                     .truncate()
                     .selected_text(text)
                     .show_ui(ui, |ui| {
@@ -458,8 +471,8 @@ impl CaptureDialog {
         }
     }
 
-    fn confirm(&mut self, engine: &Engine, session: &mut Session) -> bool {
-        let Some(device) = self.chosen.take() else { return false };
+    fn confirm(&mut self, engine: &Engine, session: &mut Session) -> Option<InputId> {
+        let device = self.chosen.take()?;
         let alone = device.driver == Driver::Sound;
         if self.kind == Live::Web {
             let (width, height) = self.size;
@@ -472,20 +485,19 @@ impl CaptureDialog {
             channels: self.channels,
             ..device.into()
         });
-        match self.replacing {
-            Some(id) => session.replace(engine, id, spec),
-            None => {
-                let id = session.add(engine, spec);
-                if alone {
-                    // Un micro ouvert sans prévenir sifflerait dans les enceintes.
-                    let sound = Strip { follow: false, sends: [false; 2], ..Default::default() };
-                    session.configure(engine, id, InputConfig { sound, ..Default::default() });
-                    return true;
-                }
-                session.mix(engine, Mix::Preview(Some(id)));
-            }
+        if let Some(id) = self.replacing {
+            session.replace(engine, id, spec);
+            return Some(id);
         }
-        false
+        let id = session.add(engine, spec);
+        if alone {
+            // Un micro ouvert sans prévenir sifflerait dans les enceintes.
+            let sound = Strip { follow: false, sends: [false; 2], ..Default::default() };
+            session.configure(engine, id, InputConfig { sound, ..Default::default() });
+        } else {
+            session.mix(engine, Mix::Preview(Some(id)));
+        }
+        Some(id)
     }
 }
 

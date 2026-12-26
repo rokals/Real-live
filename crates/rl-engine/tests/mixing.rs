@@ -533,3 +533,74 @@ fn direct_take_goes_back_and_forth() {
     assert_eq!(r.engine.snapshot().mixes[0].program, Some(green));
     let _ = red;
 }
+
+fn playing(playback: Playback) -> Box<InputConfig> {
+    Box::new(InputConfig { playback, ..Default::default() })
+}
+
+#[test]
+fn a_finished_clip_can_hand_over_to_the_preview() {
+    let Some(r) = rig() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let args = "-f lavfi -i color=yellow:s=320x180:r=25:d=6 -c:v mpeg4 -pix_fmt yuv420p";
+    let Some(f) = video(dir.path(), "v.mp4", args) else { return };
+    let (clip, next) = (r.engine.add(SourceSpec::File(f)), r.engine.add(BLUE));
+    let part = Playback { start: 2.0, end: 3.0, ..Default::default() };
+    r.send(Command::Configure(clip, playing(Playback { at_end: AtEnd::Next, rewind: true, ..part })));
+    r.until("prêt", |s| {
+        s.inputs.first().and_then(|i| i.media.as_ref()).is_some_and(|m| m.info.is_some() && m.position >= 2.0)
+    });
+    r.mix(0, Mix::Preview(Some(next)));
+    let t = Instant::now();
+    r.mix(0, Mix::CutTo(Some(clip)));
+    r.until("enchaînement", |s| s.mixes[0].program == Some(next));
+    assert!(t.elapsed().as_secs_f32() > 1.0, "{:?}", t.elapsed());
+    // Hors antenne, elle est revenue à son point de départ, prête à repartir.
+    r.until("rembobinée", |_| {
+        let m = r.media(clip);
+        !m.playing && (m.position - 2.0).abs() < 0.05
+    });
+    // Sans départ automatique, c'est l'opérateur qui lance.
+    r.send(Command::Configure(clip, playing(Playback { auto: false, ..part })));
+    r.mix(0, Mix::CutTo(Some(clip)));
+    r.settle();
+    assert!(!r.media(clip).playing);
+    r.send(Command::Play(clip, true));
+    // Par défaut, la dernière image reste à l'antenne.
+    r.until("fin", |_| r.media(clip).ended);
+    r.settle();
+    assert_eq!(r.engine.snapshot().mixes[0].program, Some(clip));
+    assert!((2.9..3.0).contains(&r.media(clip).position));
+}
+
+#[test]
+fn picture_can_be_delayed() {
+    let Some(r) = rig() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    // Noir une seconde, puis blanc.
+    let args = "-f lavfi -i color=black:s=320x180:r=50:d=4,drawbox=color=white:t=fill:enable='gte(t,1)' -c:v mpeg4 -q:v 2";
+    let Some(f) = video(dir.path(), "v.mp4", args) else { return };
+    let id = r.engine.add(SourceSpec::File(f));
+    r.send(Command::Configure(id, playing(Playback { delay_ms: 600.0, ..Default::default() })));
+    r.until("prêt", |s| s.inputs.first().and_then(|i| i.media.as_ref()).is_some_and(|m| m.info.is_some()));
+    std::thread::sleep(Duration::from_millis(900));
+    r.mix(0, Mix::CutTo(Some(id)));
+    r.until("milieu", |_| r.media(id).position >= 1.15);
+    assert!(r.pixels(false)(0.5, 0.5)[0] < 60, "trop tôt");
+    r.until("fin du retard", |_| r.media(id).position >= 1.75);
+    assert!(r.pixels(false)(0.5, 0.5)[0] > 200, "trop tard");
+}
+
+#[test]
+fn test_card_shows_its_bars() {
+    let Some(r) = rig() else { return };
+    let id = r.engine.add(SourceSpec::TestCard);
+    r.mix(0, Mix::CutTo(Some(id)));
+    std::thread::sleep(Duration::from_millis(500));
+    let at = r.pixels(false);
+    near(at(0.05, 0.3), [191, 191, 191]);
+    near(at(0.36, 0.3), [0, 191, 191]);
+    near(at(0.95, 0.3), [0, 0, 191]);
+    near(at(0.03, 0.9), [0, 0, 0]);
+    near(at(0.95, 0.9), [255, 255, 255]);
+}

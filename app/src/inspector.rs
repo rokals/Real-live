@@ -1,32 +1,44 @@
-//! Réglages d'une entrée : position, calques. S'ouvre à droite à la demande.
+//! Inspecteur : tout ce que l'on peut savoir et régler sur une entrée, en
+//! sections repliables. À droite, ou dans sa propre fenêtre.
+use crate::details::{self, Context};
 use crate::files::Files;
 use crate::i18n::t;
 use crate::icons::{self, Icon};
 use crate::session::Session;
 use crate::textures::Textures;
 use crate::theme;
-use eframe::egui::{self, CursorIcon, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use eframe::egui::{
+    self, Align2, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Vec2, pos2,
+    vec2,
+};
 use rl_engine::{
-    Adjust, Command, Engine, InputConfig, InputId, Key, KeyMode, Layer, ListStatus, Mix, Placement, Playlist,
-    Snapshot, SourceSpec,
+    Adjust, Command, Engine, InputConfig, InputId, Key, KeyMode, Layer, ListStatus, MediaKind, Mix,
+    Placement, Playback, Playlist, Snapshot, SourceSpec, Strip,
 };
 
+/// Section du panneau.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Tab {
+    Info,
+    Playback,
+    List,
+    Sound,
     #[default]
     Picture,
-    List,
     Layers,
     Key,
     Color,
 }
 
-#[derive(Default)]
+/// Sections ouvertes la première fois.
+const OPEN: [bool; 8] = [true, true, true, true, false, false, false, false];
+
 pub struct Inspector {
+    open: bool,
     selected: Option<InputId>,
+    /// Section en cours : c'est elle que servent les poignées de l'aperçu.
     tab: Tab,
-    /// Faux tant que l'entrée choisie n'a pas encore été montrée.
-    seen: bool,
+    sections: [bool; 8],
     /// Calque choisi dans la liste.
     layer: usize,
     grab: Option<Grab>,
@@ -37,6 +49,22 @@ pub struct Inspector {
     cancel: bool,
 }
 
+impl Default for Inspector {
+    fn default() -> Self {
+        Self {
+            open: false,
+            selected: None,
+            tab: Tab::default(),
+            sections: OPEN,
+            layer: 0,
+            grab: None,
+            pipette: None,
+            armed: false,
+            cancel: false,
+        }
+    }
+}
+
 /// Geste en cours dans l'aperçu.
 #[derive(Clone, Copy)]
 struct Grab {
@@ -45,20 +73,40 @@ struct Grab {
     resize: bool,
 }
 
+/// Ce que le panneau demande au reste de l'interface.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Ask {
+    /// Changer le fichier ou l'appareil de cette entrée.
+    Replace(InputId),
+}
+
 impl Inspector {
     pub fn is_open(&self) -> bool {
-        self.selected.is_some()
+        self.open
+    }
+
+    /// Une entrée est en cours de réglage.
+    pub fn is_busy(&self) -> bool {
+        self.open && self.selected.is_some()
+    }
+
+    pub fn toggle(&mut self, id: Option<InputId>) {
+        self.open = !self.open;
+        if let (true, Some(id)) = (self.open, id) {
+            self.open(id);
+        }
     }
 
     pub fn open(&mut self, id: InputId) {
+        self.open = true;
         if self.selected != Some(id) {
-            *self = Self { selected: Some(id), tab: self.tab, pipette: self.pipette, ..Default::default() };
+            (self.selected, self.layer, self.grab) = (Some(id), 0, None);
         }
     }
 
     /// Suit l'entrée cliquée si le panneau est déjà ouvert.
     pub fn follow(&mut self, id: InputId) {
-        if self.is_open() {
+        if self.open {
             self.open(id);
         }
     }
@@ -68,76 +116,201 @@ impl Inspector {
         ui: &mut egui::Ui,
         engine: &Engine,
         session: &mut Session,
-        snap: &Snapshot,
-        files: &Files,
-    ) {
-        let Some(index) = session.items.iter().position(|i| Some(i.id) == self.selected) else {
-            self.selected = None;
-            return;
-        };
-        let id = session.items[index].id;
-        let mut config = session.items[index].config.clone();
+        c: &mut Context,
+    ) -> Option<Ask> {
+        let snap = c.snap;
+        let mut ask = None;
+        let index = session.items.iter().position(|i| Some(i.id) == self.selected);
         ui.horizontal(|ui| {
-            let width = ui.available_width() - 34.0;
-            let name = egui::TextEdit::singleline(&mut session.items[index].name).desired_width(width);
-            ui.add(name).on_hover_text(t("Nom de l'entrée", "Input name"));
-            if icons::button(ui, Icon::Cross, theme::MUTED, t("Fermer", "Close")).clicked() {
-                self.selected = None;
-            }
-        });
-        let list = match &session.items[index].spec {
-            SourceSpec::List(l) => Some(l.clone()),
-            _ => None,
-        };
-        if !std::mem::replace(&mut self.seen, true) && list.is_some() {
-            self.tab = Tab::List;
-        }
-        if list.is_none() && self.tab == Tab::List {
-            self.tab = Tab::Picture;
-        }
-        ui.horizontal(|ui| {
-            if list.is_some() {
-                // Un onglet de plus : on serre pour rester dans le panneau.
-                ui.spacing_mut().item_spacing.x = 1.0;
-                ui.spacing_mut().button_padding.x = 5.0;
-                ui.selectable_value(&mut self.tab, Tab::List, t("Liste", "List"));
-            }
-            for (tab, label) in [
-                (Tab::Picture, "Image"),
-                (Tab::Layers, t("Calques", "Layers")),
-                (Tab::Key, t("Fond vert", "Key")),
-                (Tab::Color, t("Couleurs", "Colors")),
-            ] {
-                ui.selectable_value(&mut self.tab, tab, label);
-            }
-        });
-        ui.separator();
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.tab {
-            Tab::Picture if session.items[index].spec == SourceSpec::Scene => {
-                ui.colored_label(
-                    theme::MUTED,
-                    t("Une composition n'a que des calques.", "A scene only has layers."),
-                );
-            }
-            Tab::List => {
-                let Some(list) = list else { return };
-                let status = snap.inputs.iter().find(|i| i.id == id).and_then(|i| i.list);
-                if let Some(new) = list_editor(ui, engine, id, &list, status, files) {
-                    session.edit_list(engine, id, new);
+            let width = ui.available_width() - 60.0;
+            match index {
+                Some(n) => {
+                    let edit = egui::TextEdit::singleline(&mut session.items[n].name).desired_width(width);
+                    ui.add(edit).on_hover_text(t("Nom de l'entrée", "Input name"));
+                }
+                None => {
+                    let title = RichText::new(t("Inspecteur", "Inspector")).strong();
+                    ui.add_sized(vec2(width, 20.0), egui::Label::new(title));
                 }
             }
-            Tab::Picture => placement_editor(ui, &mut config.placement),
-            Tab::Layers => self.layers(ui, session, id, &mut config),
-            Tab::Key => self.key_editor(ui, engine, session, snap, id, &mut config.key),
-            Tab::Color => adjust_editor(ui, &mut config.adjust),
+            let hint = if c.settings.inspector_apart {
+                t("Ranger à droite", "Dock to the right")
+            } else {
+                t("Dans sa propre fenêtre", "In its own window")
+            };
+            if icons::button(ui, Icon::Detach, theme::MUTED, hint).clicked() {
+                c.settings.inspector_apart = !c.settings.inspector_apart;
+            }
+            if icons::button(ui, Icon::Cross, theme::MUTED, t("Fermer", "Close")).clicked() {
+                self.open = false;
+            }
         });
-        if snap.mixes[session.active].preview != Some(id) {
-            ui.separator();
-            if ui.button(t("Montrer dans l'aperçu", "Show in preview")).clicked() {
+        let info = index.and_then(|n| snap.inputs.iter().find(|i| i.id == session.items[n].id));
+        let (Some(index), Some(info)) = (index, info) else {
+            if index.is_none() {
+                self.selected = None;
+                ui.add_space(12.0);
+                ui.colored_label(
+                    theme::MUTED,
+                    t("Clique une entrée pour voir ses réglages.", "Click an input to see its settings."),
+                );
+            }
+            return None;
+        };
+        let id = session.items[index].id;
+        let spec = session.items[index].spec.clone();
+        let mut config = session.items[index].config.clone();
+        let kind = info.media.as_ref().and_then(|m| m.info.as_ref()).map(|i| i.kind);
+        let timed = matches!(kind, Some(MediaKind::Video | MediaKind::Audio));
+        let picture = info.picture;
+        if snap.mixes[session.active].preview != Some(id) && picture {
+            let r = ui.button(t("Montrer dans l'aperçu", "Show in preview"));
+            if r.clicked() {
                 session.mix(engine, Mix::Preview(Some(id)));
             }
         }
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.push_id(id, |ui| {
+                // Place de la barre de défilement.
+                ui.set_width(ui.available_width() - 6.0);
+                self.section(ui, Tab::Info, t("Infos", "Info"), false, |_, ui| {
+                    if details::info(ui, engine, session, info) {
+                        ask = Some(Ask::Replace(id));
+                    }
+                });
+                if let SourceSpec::List(list) = &spec {
+                    self.section(ui, Tab::List, t("Liste", "List"), false, |_, ui| {
+                        if let Some(new) = list_editor(ui, engine, id, list, info.list, c.files) {
+                            session.edit_list(engine, id, new);
+                        }
+                    });
+                }
+                if timed || info.live.is_some() && picture {
+                    let changed = config.playback != Playback::default();
+                    let title = if timed { t("Lecture", "Playback") } else { t("Retard", "Delay") };
+                    self.section(ui, Tab::Playback, title, changed, |_, ui| {
+                        details::playback(ui, engine, info, &mut config.playback);
+                    });
+                }
+                if info.level.is_some() {
+                    let changed = config.sound != Strip::default();
+                    self.section(ui, Tab::Sound, t("Son", "Sound"), changed, |_, ui| {
+                        let mut solo = session.solo.contains(&id);
+                        let before = solo;
+                        let path = match &spec {
+                            SourceSpec::File(p) => Some(p.as_path()),
+                            _ => None,
+                        };
+                        let all = details::sound(
+                            ui,
+                            info,
+                            path,
+                            &mut config,
+                            &mut solo,
+                            snap.mixes[1].enabled,
+                            c.levels,
+                            &mut c.settings.loudness,
+                        );
+                        if all {
+                            c.levels.level_all(session, c.settings.loudness);
+                        }
+                        if solo != before {
+                            session.toggle_solo(engine, id);
+                        }
+                    });
+                }
+                if picture {
+                    if spec != SourceSpec::Scene {
+                        let changed = config.placement != Placement::default();
+                        self.section(ui, Tab::Picture, t("Position", "Position"), changed, |_, ui| {
+                            placement_editor(ui, &mut config.placement);
+                        });
+                    }
+                    let changed = !config.layers.is_empty();
+                    self.section(ui, Tab::Layers, t("Calques", "Layers"), changed, |me, ui| {
+                        me.layers(ui, session, id, &mut config);
+                    });
+                    let changed = config.key.mode != KeyMode::Off;
+                    self.section(ui, Tab::Key, t("Fond vert", "Key"), changed, |me, ui| {
+                        me.key_editor(ui, engine, session, snap, id, &mut config.key);
+                    });
+                    let changed = config.adjust != Adjust::default();
+                    self.section(ui, Tab::Color, t("Couleurs", "Colors"), changed, |_, ui| {
+                        adjust_editor(ui, &mut config.adjust);
+                    });
+                }
+            });
+        });
         session.configure(engine, id, config);
+        ask
+    }
+
+    /// Le même panneau dans sa propre fenêtre, à poser sur un autre écran.
+    pub fn window(
+        &mut self,
+        ctx: &egui::Context,
+        engine: &Engine,
+        session: &mut Session,
+        c: &mut Context,
+    ) -> Option<Ask> {
+        let builder = egui::ViewportBuilder::default()
+            .with_title(t("Real-Live · Inspecteur", "Real-Live · Inspector"))
+            .with_app_id(crate::APP_ID)
+            .with_inner_size([380.0, 720.0])
+            .with_min_inner_size([350.0, 300.0]);
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("inspector"), builder, |ui, _| {
+            let frame = egui::Frame::new().fill(theme::PANEL).inner_margin(10.0);
+            let ask =
+                egui::CentralPanel::default().frame(frame).show(ui, |ui| self.show(ui, engine, session, c));
+            if ui.ctx().input(|i| i.viewport().close_requested()) {
+                // La fermer range le panneau, sans le perdre.
+                c.settings.inspector_apart = false;
+            }
+            ask.inner
+        })
+    }
+
+    /// Section repliable. Le point bleu signale des réglages modifiés.
+    fn section(
+        &mut self,
+        ui: &mut egui::Ui,
+        tab: Tab,
+        title: &str,
+        changed: bool,
+        add: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) {
+        let open = self.sections[tab as usize];
+        let (bar, r) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, title));
+        let p = ui.painter();
+        p.rect_filled(bar, 4, if r.hovered() { theme::CARD_HOVER } else { theme::CARD });
+        let at = bar.left_center() + vec2(13.0, 0.0);
+        let arrow = if open {
+            vec![at + vec2(-4.5, -2.5), at + vec2(4.5, -2.5), at + vec2(0.0, 3.5)]
+        } else {
+            vec![at + vec2(-2.5, -4.5), at + vec2(3.5, 0.0), at + vec2(-2.5, 4.5)]
+        };
+        p.add(Shape::convex_polygon(arrow, theme::MUTED, Stroke::NONE));
+        let font = FontId::proportional(13.5);
+        p.text(bar.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, title, font, theme::TEXT);
+        if changed {
+            p.circle_filled(bar.right_center() - vec2(12.0, 0.0), 3.0, theme::ACCENT);
+        }
+        if r.clicked() {
+            self.sections[tab as usize] = !open;
+            if !open {
+                self.tab = tab;
+            }
+        }
+        if !open {
+            return;
+        }
+        let body = egui::Frame::new().inner_margin(egui::Margin { left: 6, right: 2, top: 4, bottom: 8 });
+        let area = body.show(ui, |ui| ui.push_id(tab as usize, |ui| add(self, ui))).response.rect;
+        // Travailler dans une section en fait la section en cours.
+        if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(area) {
+            self.tab = tab;
+        }
     }
 
     fn key_editor(
@@ -242,7 +415,7 @@ impl Inspector {
         }) && armed;
         // Quitter l'onglet, l'entrée ou passer à l'antenne annule l'essai.
         let cancel = std::mem::take(&mut self.cancel);
-        if self.selected != Some(id) || self.tab != Tab::Key || on_air || elsewhere || cancel {
+        if !self.open || self.selected != Some(id) || self.tab != Tab::Key || on_air || elsewhere || cancel {
             self.pipette = None;
             session.restore(engine, id);
             return true;
@@ -352,15 +525,18 @@ impl Inspector {
         if self.pick(ui, screen, engine, session, snap, textures) {
             return;
         }
-        let Some(id) = self.selected.filter(|id| snap.mixes[session.active].preview == Some(*id)) else {
+        let Some(id) =
+            self.selected.filter(|id| self.open && snap.mixes[session.active].preview == Some(*id))
+        else {
             return;
         };
         let Some(item) = session.items.iter().find(|i| i.id == id) else { return };
         let mut config = item.config.clone();
+        let shown = |tab: Tab| self.sections[tab as usize];
         let source = match self.tab {
             // Une composition n'a pas d'image propre à déplacer.
-            Tab::Picture if item.spec != SourceSpec::Scene => id,
-            Tab::Layers => match config.layers.get(self.layer) {
+            Tab::Picture if item.spec != SourceSpec::Scene && shown(Tab::Picture) => id,
+            Tab::Layers if shown(Tab::Layers) => match config.layers.get(self.layer) {
                 Some(l) => l.source,
                 None => return,
             },

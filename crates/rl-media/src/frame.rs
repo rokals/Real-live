@@ -131,3 +131,59 @@ pub(crate) fn from_card(
     }
     Some(out)
 }
+
+/// Mire fixe : barres à 75 %, bandes de contrôle, cadre et cercle pour vérifier
+/// les bords, les proportions et la netteté d'un écran.
+pub fn test_card(width: u32, height: u32) -> VideoFrame {
+    let (width, height) = (width & !1, height & !1);
+    let mut inner = frame::Video::new(Pixel::RGBA, width, height);
+    let stride = inner.stride(0);
+    let (w, h) = (width as f32, height as f32);
+    let grey = |v: f32| [v, v, v];
+    const C: f32 = 0.75;
+    let bars =
+        [[C, C, C], [C, C, 0.0], [0.0, C, C], [0.0, C, 0.0], [C, 0.0, C], [C, 0.0, 0.0], [0.0, 0.0, C]];
+    let color = |x: f32, y: f32| {
+        let (u, v) = (x / w, y / h);
+        let line = (h / 540.0).max(1.0);
+        // Cadre au bord exact : s'il manque un côté, l'écran rogne l'image.
+        if x < line || y < line || x >= w - line || y >= h - line {
+            return grey(1.0);
+        }
+        let (dx, dy) = (x - w / 2.0, y - h / 2.0);
+        if ((dx * dx + dy * dy).sqrt() - h * 0.42).abs() < line {
+            return grey(1.0);
+        }
+        if dx.abs() < line && dy.abs() < h * 0.05 || dy.abs() < line && dx.abs() < h * 0.05 {
+            return grey(1.0);
+        }
+        match v {
+            v if v < 0.68 => bars[((u * 7.0) as usize).min(6)],
+            // Dégradé continu : montre les marches d'un écran en 8 bits ou moins.
+            v if v < 0.78 => grey(u),
+            // Noir, noir à peine plus clair, gris et blanc pour régler la lumière.
+            _ => match u {
+                u if u < 0.40 => grey(0.0),
+                u if u < 0.45 => grey(0.02),
+                u if u < 0.50 => grey(0.0),
+                u if u < 0.55 => grey(0.04),
+                u if u < 0.60 => grey(0.0),
+                u if u < 0.80 => grey(0.5),
+                _ => grey(1.0),
+            },
+        }
+    };
+    let data = inner.data_mut(0);
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let c = color(x as f32 + 0.5, y as f32 + 0.5);
+            let at = y * stride + x * 4;
+            for (n, v) in c.into_iter().enumerate() {
+                data[at + n] = (v * 255.0).round() as u8;
+            }
+            data[at + 3] = 255;
+        }
+    }
+    inner.set_color_range(color::Range::JPEG);
+    VideoFrame { inner, layout: PixelLayout::Rgba }
+}

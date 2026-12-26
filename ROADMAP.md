@@ -51,9 +51,10 @@ Avant l'audio : le son devra savoir quel programme il suit.
 - [x] **0.5.1** Entrées son (cartes, son de l'ordinateur, son des caméras et des flux)
 - [x] **0.5.2** Masters, solo, muet, plusieurs écoutes, son dans les sorties NDI et cartes
 - [x] **0.5.3** Égaliseur, compresseur, porte, limiteur, retard
-- [ ] **0.5.4** Enregistrement de chaque programme (encodeurs matériels)
-- [ ] **0.5.5** Stream RTMP et SRT, reconnexion automatique
-- [ ] **0.5.6** Enregistrement ISO de chaque source, audio et vidéo
+- [x] **0.5.4** Inspecteur des entrées, fenêtre « + Entrée », niveaux en LUFS
+- [ ] **0.5.5** Enregistrement de chaque programme (encodeurs matériels)
+- [ ] **0.5.6** Stream RTMP et SRT, reconnexion automatique
+- [ ] **0.5.7** Enregistrement ISO de chaque source, audio et vidéo
 
 ## Phase 6 — Titrage et direct (0.6.x)
 

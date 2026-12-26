@@ -4,7 +4,7 @@ use crate::i18n::t;
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
 use rl_engine::InputId;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const PROJECT_EXTENSION: &str = "reallive";
 
@@ -16,14 +16,17 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 3] = [Self::Video, Self::Image, Self::Sound];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Video => t("Vidéo", "Video"),
             Self::Image => t("Image", "Image"),
             Self::Sound => t("Fichier son", "Sound file"),
         }
+    }
+
+    pub fn accepts(self, path: &Path) -> bool {
+        let e = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        self.extensions().contains(&e.as_str())
     }
 
     fn extensions(self) -> &'static [&'static str] {

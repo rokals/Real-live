@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adder;
 mod app;
 mod capture;
 mod console;
+mod details;
 mod effects;
 mod files;
 mod i18n;
@@ -10,6 +12,7 @@ mod icons;
 mod inputs;
 mod inspector;
 mod logs;
+mod loudness;
 mod mixer;
 mod multiview;
 mod outputs;

@@ -19,6 +19,12 @@ pub struct Settings {
     pub hardware_decoding: bool,
     /// Projets récents, du plus neuf au plus vieux.
     pub recent: Vec<PathBuf>,
+    /// Médias récents, de même.
+    pub media: Vec<PathBuf>,
+    /// Niveau visé pour les médias, en LUFS.
+    pub loudness: f32,
+    /// Inspecteur dans sa propre fenêtre.
+    pub inspector_apart: bool,
     /// Cartes son : elles dépendent de la machine, pas du projet.
     pub speakers: Vec<SpeakerConfig>,
 }
@@ -30,6 +36,9 @@ impl Default for Settings {
             budget_mb: DEFAULT_BUDGET >> 20,
             hardware_decoding: false,
             recent: Vec::new(),
+            media: Vec::new(),
+            loudness: -16.0,
+            inspector_apart: false,
             speakers: vec![SpeakerConfig { device: None, from: Listen::Monitor }],
         }
     }
@@ -52,6 +61,12 @@ impl Settings {
         self.recent.retain(|p| p != project);
         self.recent.insert(0, project.to_path_buf());
         self.recent.truncate(8);
+    }
+
+    pub fn remember_media(&mut self, file: &Path) {
+        self.media.retain(|p| p != file);
+        self.media.insert(0, file.to_path_buf());
+        self.media.truncate(40);
     }
 
     pub fn save(&self, storage: &mut dyn eframe::Storage) {

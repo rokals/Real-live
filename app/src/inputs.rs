@@ -1,11 +1,12 @@
 //! La rangée d'entrées : vignettes, commandes de lecture, ajout de fichiers.
+use crate::adder::Adder;
 use crate::capture::{CaptureDialog, Live};
 use crate::console;
-use crate::files::{Files, Kind};
+use crate::files::Files;
 use crate::i18n::t;
 use crate::icons::{self, Icon};
 use crate::inspector::Inspector;
-use crate::session::{Session, View, colors};
+use crate::session::{Item, Session, View};
 use crate::textures::Textures;
 use crate::theme;
 use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind, vec2};
@@ -33,44 +34,12 @@ pub fn show(
     files: &Files,
     capture: &mut CaptureDialog,
     inspector: &mut Inspector,
+    adder: &mut Adder,
     textures: &mut Textures,
 ) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(t("Entrées", "Inputs")).strong());
-        ui.menu_button(t("+ Ajouter", "+ Add"), |ui| {
-            for kind in Kind::ALL {
-                if ui.button(format!("{}…", kind.label())).clicked() {
-                    files.add(ui.ctx(), kind);
-                }
-            }
-            if ui.button(t("Playlist, diaporama…", "Playlist, slideshow…")).clicked() {
-                files.list(ui.ctx(), None);
-            }
-            ui.separator();
-            for kind in Live::ALL {
-                if ui.button(format!("{}…", kind.label())).clicked() {
-                    capture.open(ui.ctx(), kind, None);
-                }
-            }
-            ui.separator();
-            let scene = ui.button(t("Composition", "Scene"));
-            let hint = t("Fond noir pour assembler des calques", "Black base to stack layers on");
-            if scene.on_hover_text(hint).clicked() {
-                let id = session.add(engine, SourceSpec::Scene);
-                session.mix(engine, Mix::Preview(Some(id)));
-                inspector.open(id);
-            }
-            if ui.button(t("Mire animée", "Test bars")).clicked() {
-                session.add(engine, SourceSpec::Bars);
-            }
-            ui.menu_button(t("Couleur", "Color"), |ui| {
-                for (name, c) in colors() {
-                    if ui.button(name).clicked() {
-                        session.add(engine, SourceSpec::Color(c));
-                    }
-                }
-            });
-        });
+        adder.button(ui);
         ui.colored_label(
             theme::MUTED,
             match (view, session.active) {
@@ -92,15 +61,10 @@ pub fn show(
                 let Some(info) = snap.inputs.iter().find(|i| i.id == item.id) else { continue };
                 match tile(ui, engine, session, view, n + 1, &item.name, info, snap, textures) {
                     Some(Action::Remove) => removed = Some(item.id),
-                    Some(Action::Replace) if info.live.is_some() => {
-                        if let SourceSpec::Capture(c) = &item.spec {
-                            capture.open(ui.ctx(), Live::of(c.driver), Some((item.id, c)));
-                        }
-                    }
+                    Some(Action::Replace) => replace(ui.ctx(), item, files, capture),
                     Some(Action::Reload) => {
                         engine.send(Command::Replace(item.id, item.spec.clone()));
                     }
-                    Some(Action::Replace) => files.replace(ui.ctx(), item.id),
                     Some(Action::Tune) => {
                         session.mix(engine, Mix::Preview(Some(item.id)));
                         inspector.open(item.id);
@@ -113,6 +77,14 @@ pub fn show(
     });
     if let Some(id) = removed {
         session.remove(engine, id);
+    }
+}
+
+/// Choisir une autre source pour cette entrée.
+pub fn replace(ctx: &egui::Context, item: &Item, files: &Files, capture: &mut CaptureDialog) {
+    match &item.spec {
+        SourceSpec::Capture(c) => capture.open(ctx, Live::of(c.driver), Some((item.id, c))),
+        _ => files.replace(ctx, item.id),
     }
 }
 
@@ -148,7 +120,8 @@ fn footer(ui: &mut egui::Ui, engine: &Engine, id: InputId, media: &Status, rect:
         if icons::button(ui, Icon::Loop, color, t("Boucle", "Loop")).clicked() {
             engine.send(Command::Loop(id, !media.looping));
         }
-        let left = (info.duration - media.position).max(0.0);
+        let end = media.range.end.min(info.duration);
+        let left = (end - media.position).max(0.0);
         let color = if media.playing && !media.looping && left < 10.0 { theme::WARN } else { theme::MUTED };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new(format!("-{}", clock(left))).color(color).monospace().size(11.0));
@@ -162,6 +135,13 @@ fn footer(ui: &mut egui::Ui, engine: &Engine, id: InputId, media: &Status, rect:
                 if let Some(p) = r.interact_pointer_pos().filter(|_| r.is_pointer_button_down_on()) {
                     let to = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64;
                     engine.send(Command::Seek(id, to * info.duration));
+                }
+                // Points de début et de fin.
+                for at in [media.range.start, end] {
+                    if at > 0.0 && at < info.duration {
+                        let x = line.left() + line.width() * (at / info.duration) as f32;
+                        ui.painter().vline(x, bar.y_range(), Stroke::new(1.5, theme::WARN));
+                    }
                 }
             }
         });
@@ -381,7 +361,7 @@ fn still_footer(ui: &mut egui::Ui, info: &MediaInfo) {
 }
 
 /// `1:05` ou `1:02:03`.
-fn clock(seconds: f64) -> String {
+pub fn clock(seconds: f64) -> String {
     let s = seconds.round() as u64;
     if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)

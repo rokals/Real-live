@@ -345,3 +345,58 @@ fn interlaced_file_plays_at_field_rate() {
     frame(&mut p);
     assert!((p.status().position - 1.0).abs() < 0.05, "{:?}", p.status());
 }
+
+/// Un morceau du fichier se joue comme un fichier entier : première image,
+/// boucle sans trou, arrêt sur la dernière.
+#[test]
+fn a_part_plays_like_a_whole_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(f) = numbered(dir.path()) else { return };
+    let (mut p, _) = open(f);
+    p.set_range(Range::new(0.4, 0.8));
+    p.set_looping(true);
+    assert_eq!(first(&mut p), 10);
+    p.set_playing(true);
+    let seen: Vec<_> = (0..30).filter_map(|_| step(&mut p)).collect();
+    let wanted: Vec<_> = (0..30).map(|n| 10 + (n + 1) % 10).collect();
+    assert_eq!(seen, wanted);
+    p.set_looping(false);
+    // Encore un tour déjà décodé au plus, puis l'arrêt.
+    let last = (0..40).filter_map(|_| step(&mut p)).last();
+    assert_eq!(last, Some(19));
+    let s = p.status();
+    assert!(s.ended && !s.playing && s.range.start == 0.4);
+    // Relancer repart du point de départ ; on ne sort pas du morceau.
+    p.set_playing(true);
+    assert_eq!(first(&mut p), 10);
+    p.set_playing(false);
+    p.seek(0.0);
+    assert_eq!(first(&mut p), 10);
+    p.seek(5.0);
+    assert_eq!(first(&mut p), 19);
+    // Tout le fichier à nouveau.
+    p.set_range(Range::default());
+    assert_eq!(first(&mut p), 19);
+    p.seek(0.0);
+    assert_eq!(first(&mut p), 0);
+}
+
+#[test]
+fn details_and_reduced_quality() {
+    let dir = tempfile::tempdir().unwrap();
+    let args =
+        "-f lavfi -i testsrc2=s=1280x720:r=25:d=1 -f lavfi -i sine=d=1:r=44100 -c:v mpeg4 -c:a aac -ac 2";
+    let Some(f) = make(dir.path(), "a.mp4", args) else { return };
+    let (mut p, _) = open(f);
+    assert_eq!(frame(&mut p).size(), (1280, 720));
+    let i = p.info().unwrap().clone();
+    let sound = i.sound.as_ref().unwrap();
+    assert_eq!((sound.rate, sound.channels, sound.tracks, sound.codec.as_str()), (44_100, 2, 1, "aac"));
+    assert_eq!((i.container.as_str(), i.pixels.as_str()), ("mov", "yuv420p"));
+    assert!(i.bytes > 1000 && i.bitrate > 1000);
+    p.set_reduce(2);
+    assert_eq!(frame(&mut p).size(), (640, 360));
+    assert_eq!(p.info().unwrap().width, 1280);
+    p.set_reduce(1);
+    assert_eq!(frame(&mut p).size(), (1280, 720));
+}

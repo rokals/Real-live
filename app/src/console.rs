@@ -82,7 +82,17 @@ impl Console {
                     let mut strip = session.mixes[n].master;
                     let level = snap.mixes[n].level;
                     let shown = &mut self.effects;
-                    channel_strip(ui, Target::Master(n), &name, level, &mut strip, None, None, shown);
+                    channel_strip(
+                        ui,
+                        Target::Master(n),
+                        &name,
+                        level,
+                        &mut strip,
+                        None,
+                        None,
+                        shown,
+                        snap.mixes[n].loudness,
+                    );
                     session.set_master(engine, n, strip);
                 }
                 let sounding = |id| snap.inputs.iter().find(|i| i.id == id);
@@ -100,7 +110,7 @@ impl Console {
                     let before = solo;
                     let s = Some(&mut solo);
                     let (sound, shown) = (&mut config.sound, &mut self.effects);
-                    channel_strip(ui, Target::Input(id), &name, level, sound, Some(sends), s, shown);
+                    channel_strip(ui, Target::Input(id), &name, level, sound, Some(sends), s, shown, None);
                     if solo != before {
                         session.toggle_solo(engine, id);
                     }
@@ -264,6 +274,7 @@ fn channel_strip(
     sends: Option<Sends>,
     solo: Option<&mut bool>,
     shown: &mut Option<Target>,
+    loudness: Option<f32>,
 ) {
     let id = match target {
         Target::Master(n) => Id::unique(("master", n)),
@@ -316,6 +327,12 @@ fn channel_strip(
             }
             if let Some(s) = sends {
                 follow(ui, strip, &s);
+            } else {
+                // Niveau perçu du programme : ce que mesurent YouTube et les chaînes.
+                let text = loudness.map_or("— LUFS".to_string(), |l| format!("{l:.1} LUFS"));
+                let text = RichText::new(text).size(10.5).color(theme::MUTED);
+                let hint = t("Niveau perçu, sur trois secondes", "Perceived level, over three seconds");
+                ui.add_sized(vec2(WIDTH, 22.0), egui::Label::new(text)).on_hover_text(hint);
             }
         });
     });

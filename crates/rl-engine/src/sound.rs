@@ -4,7 +4,9 @@ use crate::input::Input;
 use crate::mixer::Mixer;
 use crate::model::{InputId, Listen, MIXES, Route, SpeakerConfig, Strip};
 use crossbeam_channel::Sender;
-use rl_audio::{Frame, Level, Meter, Processor, RATE, Reduction, SILENCE, Speaker, SpeakerState, gain};
+use rl_audio::{
+    Frame, Level, Loudness, Meter, Processor, RATE, Reduction, SILENCE, Speaker, SpeakerState, gain,
+};
 use rl_core::FrameRate;
 
 /// Au-delà, le moteur a été gelé : inutile de rattraper tout ce silence.
@@ -18,6 +20,7 @@ pub(crate) struct Channel {
     solo: f32,
     meter: Meter,
     effects: Processor,
+    loudness: Loudness,
     /// Échantillons encore retenus par le retard quand la source se tait.
     tail: usize,
     /// A déjà fait du bruit : sa tranche mérite d'être montrée.
@@ -33,6 +36,10 @@ impl Channel {
     pub fn reduction(&self) -> Reduction {
         self.effects.reduction
     }
+
+    pub fn loudness(&self) -> Option<f32> {
+        self.loudness.short_term()
+    }
 }
 
 /// Sortie d'une réal.
@@ -40,20 +47,25 @@ pub(crate) struct Master {
     pub config: Strip,
     gain: f32,
     effects: Processor,
+    loudness: Loudness,
     meter: Meter,
     block: Vec<Frame>,
 }
 
 impl Default for Master {
     fn default() -> Self {
-        let (effects, meter) = Default::default();
-        Self { config: Strip::master(), gain: 0.0, effects, meter, block: Vec::new() }
+        let (effects, loudness, meter) = Default::default();
+        Self { config: Strip::master(), gain: 0.0, effects, loudness, meter, block: Vec::new() }
     }
 }
 
 impl Master {
     pub fn reduction(&self) -> Reduction {
         self.effects.reduction
+    }
+
+    pub fn loudness(&self) -> Option<f32> {
+        self.loudness.short_term()
     }
 
     pub fn level(&self) -> Level {
@@ -192,6 +204,9 @@ impl Sound {
             }
             c.gain = target;
             c.meter.feed(&block);
+            if c.heard {
+                c.loudness.feed(&block);
+            }
             for (n, m) in mixers.iter_mut().enumerate() {
                 // Un son sans image n'est jamais « à l'antenne » : il suit ses envois.
                 let level = match (config.mute, config.follow && picture) {
@@ -215,12 +230,13 @@ impl Sound {
         for m in mixers.iter_mut() {
             let config = m.master.config;
             let target = if config.mute { 0.0 } else { gain(config.gain_db) * m.light() };
-            let Master { meter, block, effects, gain, .. } = &mut m.master;
+            let Master { meter, block, effects, gain, loudness, .. } = &mut m.master;
             effects.run(block, &config.effects);
             scale(block, (*gain, target));
             effects.limit(block, &config.effects.limiter);
             *gain = target;
             meter.feed(block);
+            loudness.feed(block);
         }
         let rest = if alone { 0.0 } else { 1.0 };
         add(&mut self.monitor, mixers[0].master.block(), (self.rest, rest));

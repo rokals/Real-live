@@ -54,6 +54,8 @@ pub struct MixInfo {
     /// Niveau du son de ce programme.
     pub level: Level,
     pub reduction: Reduction,
+    /// Niveau perçu des trois dernières secondes, en LUFS.
+    pub loudness: Option<f32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -144,6 +146,14 @@ impl Mixer {
         self.preview.take_if(|p| *p == id);
     }
 
+    /// Cette entrée est finie : on passe à l'aperçu, s'il y a de quoi enchaîner.
+    pub fn follow(&mut self, id: InputId, inputs: &mut [Input]) {
+        let next = self.preview.is_some_and(|p| p != id);
+        if self.program == Some(id) && self.transition.is_none() && next {
+            self.begin(false, inputs);
+        }
+    }
+
     pub fn apply(&mut self, command: Mix, inputs: &mut [Input]) {
         match command {
             Mix::Preview(id) if showable(inputs, id) => self.preview = id,
@@ -212,7 +222,7 @@ impl Mixer {
             && let Some(p) = player(inputs, t.config.stinger)
         {
             p.set_looping(false);
-            p.seek(0.0);
+            p.rewind();
         }
         self.transition = Some(t);
     }
@@ -394,6 +404,7 @@ impl Mixer {
             overlays: self.overlays.map(|o| o.on),
             level: self.master.level(),
             reduction: self.master.reduction(),
+            loudness: self.master.loudness(),
         }
     }
 }

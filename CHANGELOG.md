@@ -1,5 +1,16 @@
 # Journal des versions
 
+## 0.5.4
+
+Réglages des entrées.
+
+- Bouton « + Entrée » : tous les types d'entrées dans une seule fenêtre, avec les fichiers récents, une couleur au choix et une mire fixe
+- Inspecteur à droite, en sections repliables, ou dans sa propre fenêtre sur un autre écran
+- Infos : définition, cadence, codec, son, débit, poids, dossier
+- Lecture : points de début et de fin, départ automatique, suite à la fin (garder l'image, revenir au début ou passer à l'aperçu), qualité réduite, retard de l'image
+- Son : niveau du fichier en LUFS, et un bouton pour amener un média, ou tous, au même niveau
+- LUFS du programme sous chaque master
+
 ## 0.5.3
 
 Traitements du son.

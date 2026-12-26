@@ -1,11 +1,12 @@
-use crate::model::{InputConfig, InputId, MIXES, SourceSpec};
+use crate::model::{AtEnd, InputConfig, InputId, MAX_PICTURE_DELAY_MS, MIXES, SourceSpec};
 use crate::playlist::{ListPlayer, ListStatus};
 use crate::sound::Channel;
+use crossbeam_channel::Receiver;
 use rl_audio::{Frame, Level, Reduction};
 use rl_core::MemoryBudget;
 use rl_gpu::{Compositor, Draw, Fill, SourceTexture, Target};
-use rl_media::{Live, LiveStatus, MediaKind, Player, Status, VideoFrame};
-use std::collections::HashSet;
+use rl_media::{Live, LiveStatus, MediaKind, Player, Range, Status, VideoFrame};
+use std::collections::{HashSet, VecDeque};
 
 /// État d'une entrée, publié à chaque image pour l'interface.
 #[derive(Clone)]
@@ -26,6 +27,8 @@ pub struct InputInfo {
     /// Niveau après réglage ; absent tant qu'elle n'a fait aucun son.
     pub level: Option<Level>,
     pub reduction: Reduction,
+    /// Niveau perçu des trois dernières secondes, en LUFS ; rien dans le silence.
+    pub loudness: Option<f32>,
     /// Faux pour un fichier son, un micro ou une radio.
     pub picture: bool,
     /// Rapport de l'image, une fois connu.
@@ -45,6 +48,11 @@ pub(crate) struct Input {
     pub channel: Channel,
     /// Image la plus récente, pas encore envoyée au GPU.
     pending: Option<VideoFrame>,
+    card: Option<Receiver<VideoFrame>>,
+    /// Images retenues, et l'instant où les montrer.
+    delayed: VecDeque<(f64, VideoFrame)>,
+    clock: f64,
+    ended: bool,
     texture: Option<SourceTexture>,
 }
 
@@ -69,9 +77,16 @@ impl Input {
             SourceSpec::Capture(c) => Some(Live::open(c.clone())),
             _ => None,
         };
+        // Dessinée ailleurs : l'antenne n'attend pas la mire.
+        let card = matches!(spec, SourceSpec::TestCard).then(|| {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            std::thread::spawn(move || tx.send(rl_media::test_card(1920, 1080)));
+            rx
+        });
         Self {
             id,
             spec,
+            card,
             list,
             live,
             config: InputConfig::default(),
@@ -81,20 +96,70 @@ impl Input {
             programs: [false; MIXES],
             channel: Channel::default(),
             pending: None,
+            delayed: VecDeque::new(),
+            clock: 0.0,
+            ended: false,
             texture: None,
         }
     }
 
-    pub fn advance(&mut self, dt: f64) {
-        if let Some(frame) = self.player.as_mut().and_then(|p| p.advance(dt)) {
-            self.pending = Some(frame);
+    pub fn configure(&mut self, config: InputConfig) {
+        self.config = config;
+        let p = &self.config.playback;
+        if let Some(player) = &mut self.player {
+            player.set_reduce(p.reduce);
+            player.set_range(Range::new(p.start, p.end));
+        }
+    }
+
+    /// Vrai si l'entrée vient d'arriver au bout et demande la suite.
+    pub fn advance(&mut self, dt: f64) -> bool {
+        self.clock += dt;
+        let mut new = self.player.as_mut().and_then(|p| p.advance(dt));
+        if let Some(card) = self.card.as_ref().and_then(|c| c.try_recv().ok()) {
+            (self.card, self.pending) = (None, Some(card));
         }
         if let Some(l) = &mut self.list {
             l.advance(dt);
         }
         if let Some(frame) = self.live.as_mut().and_then(Live::advance) {
-            self.pending = Some(frame);
+            new = Some(frame);
         }
+        let delay = self.config.playback.delay_ms.clamp(0.0, MAX_PICTURE_DELAY_MS) as f64 / 1000.0;
+        if delay == 0.0 {
+            if let Some(frame) = new {
+                self.delayed.clear();
+                self.pending = Some(frame);
+            } else if let Some((_, frame)) = self.delayed.pop_back() {
+                // Le retard vient d'être retiré : on saute à la dernière image.
+                self.delayed.clear();
+                self.pending = Some(frame);
+            }
+        } else {
+            self.delayed.extend(new.map(|f| (self.clock + delay, f)));
+            // Un retard raccourci fait passer d'un coup les images dépassées.
+            let limit = self.clock + dt * 0.25;
+            while self.delayed.front().is_some_and(|d| d.0 <= limit || d.0 > self.clock + delay + dt) {
+                self.pending = self.delayed.pop_front().map(|d| d.1);
+            }
+        }
+        self.finish()
+    }
+
+    /// Fin de lecture.
+    fn finish(&mut self) -> bool {
+        let Some(p) = &mut self.player else { return false };
+        let ended = p.ended();
+        let now = ended && !std::mem::replace(&mut self.ended, ended);
+        if !now || !self.on_air {
+            return false;
+        }
+        match self.config.playback.at_end {
+            AtEnd::Hold => {}
+            AtEnd::Rewind => p.rewind(),
+            AtEnd::Next => return true,
+        }
+        false
     }
 
     /// Son de l'image montrée. Rend faux si tout est silencieux.
@@ -137,6 +202,9 @@ impl Input {
                 (Fill::Color([r, g, b, 1.0]), output)
             }
             SourceSpec::Scene | SourceSpec::List(_) => return None,
+            SourceSpec::TestCard => {
+                (Fill::Video { texture: self.texture.as_ref()?, quarter_turns: 0 }, 16.0 / 9.0)
+            }
             // Signal perdu : la dernière image reste, mieux qu'un noir à l'antenne.
             SourceSpec::Capture(_) => {
                 let aspect = self.live.as_ref()?.status().aspect;
@@ -176,6 +244,7 @@ impl Input {
             picture: self.has_picture(),
             level: (self.channel.heard || self.has_sound()).then(|| self.channel.level()),
             reduction: self.channel.reduction(),
+            loudness: self.channel.loudness(),
             aspect: match &live {
                 Some(l) => Some(l.aspect),
                 None if self.list.is_some() => self.list.as_ref().and_then(ListPlayer::aspect),

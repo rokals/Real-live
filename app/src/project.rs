@@ -12,8 +12,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// À augmenter si un ancien logiciel ne peut plus lire les nouveaux fichiers.
-/// 2 : sources en direct et playlists (0.3).
-const VERSION: u32 = 2;
+/// 2 : sources en direct et playlists (0.3). 3 : mire fixe (0.5.4).
+const VERSION: u32 = 3;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct SavedInput {

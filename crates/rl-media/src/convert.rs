@@ -10,7 +10,7 @@ pub(crate) struct Converter {
     scaler: Option<(Key, scaling::Context)>,
 }
 
-type Key = (Pixel, u32, u32, Matrix, bool);
+type Key = (Pixel, u32, u32, Matrix, bool, u32);
 
 /// Dimensions ramenées sous `limit`, proportions gardées, arrondies au pair.
 fn bounded(w: u32, h: u32, limit: u32) -> (u32, u32) {
@@ -54,7 +54,7 @@ impl Converter {
         let matrix = matrix(source.color_space(), w, h);
         let full = source.color_range() == color::Range::JPEG
             || matches!(format, Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P);
-        let key = (format, w, h, matrix, full);
+        let key = (format, w, h, matrix, full, limit);
         if self.scaler.as_ref().is_none_or(|s| s.0 != key) {
             let to = target(format);
             log::info!("conversion {format:?} {w}x{h} → {to:?} {out_w}x{out_h}");

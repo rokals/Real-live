@@ -17,38 +17,43 @@ pub fn window(ctx: &egui::Context, name: &str, e: &mut Effects, reduction: Reduc
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.horizontal(|ui| {
-                let hint = t("Point de départ pour un micro", "Starting point for a microphone");
-                if !master && ui.button(t("Voix", "Voice")).on_hover_text(hint).clicked() {
-                    *e = e.voice();
-                }
-                if ui.button(t("Remettre à zéro", "Reset")).clicked() {
-                    *e = if master { rl_engine::Strip::master().effects } else { Effects::default() };
-                }
-            });
-            equalizer(ui, e);
-            ui.separator();
-            gate(ui, e, reduction.gate);
-            compressor(ui, e, reduction.compressor);
-            ui.horizontal(|ui| {
-                section(ui, &mut e.limiter.on, t("Limiteur", "Limiter"));
-                ui.label(t("plafond", "ceiling"));
-                ui.add_enabled(e.limiter.on, decibels(&mut e.limiter.ceiling_db, -24.0..=0.0));
-                bar(ui, reduction.limiter);
-            });
-            ui.horizontal(|ui| {
-                label(ui, |ui| _ = ui.label(RichText::new(t("Retard", "Delay")).strong()));
-                let delay =
-                    DragValue::new(&mut e.delay_ms).range(0.0..=MAX_DELAY_MS).speed(1.0).suffix(" ms");
-                ui.add(delay.max_decimals(0));
-                ui.colored_label(
-                    theme::MUTED,
-                    t("si le son arrive avant l'image", "if sound comes before picture"),
-                );
-            });
+            ui.set_width(330.0);
+            editor(ui, e, reduction, master);
         });
     open
+}
+
+/// Tous les traitements, dans une colonne d'au moins 300 points.
+pub fn editor(ui: &mut Ui, e: &mut Effects, reduction: Reduction, master: bool) {
+    ui.horizontal(|ui| {
+        let hint = t("Point de départ pour un micro", "Starting point for a microphone");
+        if !master && ui.button(t("Voix", "Voice")).on_hover_text(hint).clicked() {
+            *e = e.voice();
+        }
+        if ui.button(t("Remettre à zéro", "Reset")).clicked() {
+            *e = if master { rl_engine::Strip::master().effects } else { Effects::default() };
+        }
+    });
+    equalizer(ui, e);
+    ui.separator();
+    gate(ui, e, reduction.gate);
+    compressor(ui, e, reduction.compressor);
+    ui.horizontal(|ui| {
+        section(ui, &mut e.limiter.on, t("Limiteur", "Limiter"));
+        ui.add_enabled(e.limiter.on, decibels(&mut e.limiter.ceiling_db, -24.0..=0.0))
+            .on_hover_text(t("Plafond", "Ceiling"));
+        bar(ui, reduction.limiter);
+    });
+    ui.horizontal(|ui| {
+        label(ui, |ui| _ = ui.label(RichText::new(t("Retard", "Delay")).strong()));
+        sound_delay(ui, e);
+    });
+}
+
+pub fn sound_delay(ui: &mut Ui, e: &mut Effects) {
+    let delay = DragValue::new(&mut e.delay_ms).range(0.0..=MAX_DELAY_MS).speed(1.0).suffix(" ms");
+    ui.add(delay.max_decimals(0))
+        .on_hover_text(t("Si le son arrive avant l'image", "If the sound comes before the picture"));
 }
 
 /// Première colonne, de largeur fixe.
@@ -88,17 +93,26 @@ fn bar(ui: &mut Ui, db: f32) {
     r.on_hover_text(format!("−{:.1} dB", db.max(0.0)));
 }
 
+/// Réglages décalés sous le nom de leur traitement.
+fn details(ui: &mut Ui, on: bool, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.add_enabled_ui(on, add);
+    });
+}
+
 fn gate(ui: &mut Ui, e: &mut Effects, reduction: f32) {
     let g = &mut e.gate;
     ui.horizontal(|ui| {
         section(ui, &mut g.on, t("Porte", "Gate"));
-        ui.add_enabled_ui(g.on, |ui| {
-            ui.label(t("seuil", "threshold"));
-            ui.add(decibels(&mut g.threshold_db, -80.0..=0.0));
-            ui.label(t("fermeture", "release"));
-            ui.add(milliseconds(&mut g.release_ms, 10.0..=2000.0));
-        });
         bar(ui, reduction);
+    });
+    details(ui, g.on, |ui| {
+        ui.label(t("seuil", "threshold"));
+        ui.add(decibels(&mut g.threshold_db, -80.0..=0.0));
+        ui.label(t("fermeture", "release"));
+        ui.add(milliseconds(&mut g.release_ms, 10.0..=2000.0));
     });
 }
 
@@ -106,23 +120,20 @@ fn compressor(ui: &mut Ui, e: &mut Effects, reduction: f32) {
     let c = &mut e.compressor;
     ui.horizontal(|ui| {
         section(ui, &mut c.on, t("Compresseur", "Compressor"));
-        ui.add_enabled_ui(c.on, |ui| {
-            ui.label(t("seuil", "threshold"));
-            ui.add(decibels(&mut c.threshold_db, -60.0..=0.0));
-            ui.add(DragValue::new(&mut c.ratio).range(1.0..=20.0).speed(0.05).fixed_decimals(1).suffix(":1"));
-        });
         bar(ui, reduction);
     });
-    ui.horizontal(|ui| {
-        ui.add_space(120.0);
-        ui.add_enabled_ui(c.on, |ui| {
-            ui.label(t("attaque", "attack"));
-            ui.add(milliseconds(&mut c.attack_ms, 1.0..=200.0));
-            ui.label(t("retour", "release"));
-            ui.add(milliseconds(&mut c.release_ms, 10.0..=2000.0));
-            ui.label("gain");
-            ui.add(decibels(&mut c.makeup_db, 0.0..=24.0));
-        });
+    details(ui, c.on, |ui| {
+        ui.label(t("seuil", "threshold"));
+        ui.add(decibels(&mut c.threshold_db, -60.0..=0.0));
+        ui.add(DragValue::new(&mut c.ratio).range(1.0..=20.0).speed(0.05).fixed_decimals(1).suffix(":1"));
+        ui.label("gain");
+        ui.add(decibels(&mut c.makeup_db, 0.0..=24.0));
+    });
+    details(ui, c.on, |ui| {
+        ui.label(t("attaque", "attack"));
+        ui.add(milliseconds(&mut c.attack_ms, 1.0..=200.0));
+        ui.label(t("retour", "release"));
+        ui.add(milliseconds(&mut c.release_ms, 10.0..=2000.0));
     });
 }
 
@@ -134,13 +145,11 @@ fn equalizer(ui: &mut Ui, e: &mut Effects) {
     });
     section(ui, &mut e.eq, t("Égaliseur", "Equalizer"));
     ui.add_enabled_ui(e.eq, |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().button_padding.x = 5.0;
         ui.columns(4, |columns| {
-            let names = [
-                t("Grave", "Low"),
-                t("Bas-médium", "Low mid"),
-                t("Haut-médium", "High mid"),
-                t("Aigu", "High"),
-            ];
+            let names =
+                [t("Grave", "Low"), t("Bas-méd.", "Low mid"), t("Haut-méd.", "High mid"), t("Aigu", "High")];
             for (n, (ui, band)) in columns.iter_mut().zip(&mut e.bands).enumerate() {
                 ui.colored_label(COLORS[n], names[n]);
                 ui.add(hertz(&mut band.hz));

@@ -219,10 +219,10 @@ fn default_name(spec: &SourceSpec) -> String {
         SourceSpec::File(path) => path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
         SourceSpec::Capture(c) => c.name.clone(),
         SourceSpec::List(_) => t("Playlist", "Playlist").into(),
-        SourceSpec::Bars => t("Mire", "Bars").into(),
+        SourceSpec::Bars | SourceSpec::TestCard => t("Mire", "Bars").into(),
         SourceSpec::Scene => t("Composition", "Scene").into(),
         SourceSpec::Color(c) => {
-            colors().iter().find(|k| k.1 == *c).map_or_else(|| format!("{c:?}"), |k| k.0.into())
+            colors().iter().find(|k| k.1 == *c).map_or_else(|| t("Couleur", "Color").into(), |k| k.0.into())
         }
     }
 }

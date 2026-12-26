@@ -20,6 +20,8 @@ pub enum SourceSpec {
     List(Playlist),
     /// Fond noir destiné à recevoir des calques.
     Scene,
+    /// Mire fixe, pour régler un écran.
+    TestCard,
 }
 
 impl SourceSpec {
@@ -37,6 +39,53 @@ impl SourceSpec {
             Self::File(f) => std::slice::from_mut(f),
             Self::List(l) => &mut l.files,
             _ => &mut [],
+        }
+    }
+}
+
+/// Que faire quand un fichier arrive au bout, à l'antenne et sans boucle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AtEnd {
+    /// La dernière image reste.
+    #[default]
+    Hold,
+    /// Retour à la première image, à l'arrêt.
+    Rewind,
+    /// La réal enchaîne sur son aperçu, avec sa transition.
+    Next,
+}
+
+/// Lecture d'une entrée.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Playback {
+    /// Morceau joué, en secondes ; une fin à zéro veut dire « jusqu'au bout ».
+    pub start: f64,
+    pub end: f64,
+    /// Démarre en arrivant à l'antenne.
+    pub auto: bool,
+    /// Revient au départ en quittant l'antenne, au lieu de rester en pause.
+    pub rewind: bool,
+    pub at_end: AtEnd,
+    /// Définition divisée par 1, 2 ou 4.
+    pub reduce: u32,
+    /// Retard de l'image, pour l'accorder à un son en retard.
+    pub delay_ms: f32,
+}
+
+/// Au-delà, les images retenues occuperaient trop de mémoire.
+pub const MAX_PICTURE_DELAY_MS: f32 = 1000.0;
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            start: 0.0,
+            end: 0.0,
+            auto: true,
+            rewind: false,
+            at_end: AtEnd::Hold,
+            reduce: 1,
+            delay_ms: 0.0,
         }
     }
 }
@@ -255,6 +304,7 @@ pub struct InputConfig {
     /// Du fond vers l'avant.
     pub layers: Vec<Layer>,
     pub sound: Strip,
+    pub playback: Playback,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -129,3 +129,34 @@ fn sound_files_play_loop_and_stop_alone() {
     assert!(run[10..].iter().filter(|b| b.1 < 0.05).count() <= 6, "blancs entre deux tours");
     assert!(p.status().playing && p.status().position < 1.7);
 }
+
+#[test]
+fn sound_loops_with_its_part_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(f) = make(dir.path(), "a.mov", &format!("{FLASH} -c:v mpeg4 -q:v 2 -g 12 -c:a pcm_s16le"))
+    else {
+        return;
+    };
+    let mut p = open(f);
+    p.set_range(Range::new(0.7, 2.3));
+    p.set_looping(true);
+    std::thread::sleep(Duration::from_millis(200));
+    p.set_playing(true);
+    // Deux éclairs par tour de 1,6 s.
+    let (count, gap) = offset(&play(&mut p, 6.4));
+    assert!((7..=9).contains(&count) && gap.abs() < 1.01, "{count} éclairs, écart {gap}");
+}
+
+#[test]
+fn loudness_of_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    // Cinq secondes à −20 dB puis cinq à −30, en 44,1 kHz.
+    let tone = "-f lavfi -i aevalsrc='if(lt(t,5),0.1,0.0316228)*sin(2*PI*1000*t)':s=44100:d=10";
+    let Some(f) = make(dir.path(), "a.wav", &format!("{tone} -af pan=stereo|c0=c0|c1=c0")) else { return };
+    init();
+    let all = measure_loudness(&f, Range::default(), |_| true).unwrap().unwrap();
+    // Le passage à −30 est à la limite du seuil relatif : entre les deux.
+    assert!((-23.1..-19.9).contains(&all.0) && (all.1 - 0.1).abs() < 0.005, "{all:?}");
+    let end = measure_loudness(&f, Range::new(5.5, 9.0), |_| true).unwrap().unwrap();
+    assert!((end.0 + 30.0).abs() < 0.2, "{end:?}");
+}

@@ -342,7 +342,7 @@ impl Worker {
                 let mut new =
                     Input::new(id, spec, &self.comp, self.thumb_size(), &self.budget, self.hardware);
                 if let Some(old) = self.input(id) {
-                    new.config = std::mem::take(&mut old.config);
+                    new.configure(std::mem::take(&mut old.config));
                     let looping = old.player.as_ref().is_some_and(|p| p.status().looping);
                     if let Some(p) = &mut new.player {
                         p.set_looping(looping);
@@ -357,7 +357,7 @@ impl Worker {
             }
             Command::Configure(id, config) => {
                 if let Some(i) = self.input(id) {
-                    i.config = *config;
+                    i.configure(*config);
                 }
             }
             Command::Mix(n, command) => {
@@ -488,8 +488,16 @@ impl Worker {
             m.advance(dt, &self.inputs);
         }
         self.update_on_air();
+        let mut over = Vec::new();
         for input in &mut self.inputs {
-            input.advance(dt as f64);
+            if input.advance(dt as f64) {
+                over.push(input.id);
+            }
+        }
+        for id in over {
+            for m in self.mixes.iter_mut().filter(|m| m.enabled) {
+                m.follow(id, &mut self.inputs);
+            }
         }
     }
 
@@ -506,10 +514,12 @@ impl Worker {
             i.programs = std::array::from_fn(|n| seen[n].contains(&i.id));
             let now = i.programs.contains(&true) || direct.contains(&i.id);
             if let Some(p) = i.player.as_mut().filter(|_| now != i.on_air) {
-                p.set_playing(now);
-                if !now && armed.contains(&i.id) {
+                if !now || i.config.playback.auto {
+                    p.set_playing(now);
+                }
+                if !now && (armed.contains(&i.id) || i.config.playback.rewind) {
                     // Rembobiné d'avance : le prochain lancement est immédiat.
-                    p.seek(0.0);
+                    p.rewind();
                 }
             }
             if let Some(l) = i.list.as_mut().filter(|_| now != i.on_air) {

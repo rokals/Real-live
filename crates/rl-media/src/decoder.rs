@@ -2,7 +2,7 @@ use crate::convert::Converter;
 use crate::deinterlace::{Deinterlacer, is_interlaced};
 use crate::frame::VideoFrame;
 use crate::hardware;
-use crate::player::{MediaInfo, MediaKind, Phase, Queued, Shared};
+use crate::player::{MediaInfo, MediaKind, Phase, Queued, Range, Shared, SoundInfo};
 use ffmpeg_next::{Error, Packet, Rational, codec, ffi, format, frame, media};
 use rl_core::Permit;
 use std::collections::VecDeque;
@@ -25,8 +25,9 @@ const MAX_IMAGE_SIDE: u32 = 4096;
 
 pub(crate) fn run(path: &Path, hardware: bool, shared: &Arc<Shared>) {
     match Decoder::open(path, hardware) {
-        Ok(Opened::Audio(info)) => ready(path, shared, info),
+        Ok(Opened::Audio(info)) => ready(path, shared, weigh(path, info)),
         Ok(Opened::Picture(mut d)) => {
+            d.info = weigh(path, d.info.clone());
             ready(path, shared, d.info.clone());
             match d.serve(shared) {
                 Err(e) if d.info.hardware => {
@@ -41,6 +42,10 @@ pub(crate) fn run(path: &Path, hardware: bool, shared: &Arc<Shared>) {
         }
         Err(e) => fail(path, shared, e),
     }
+}
+
+fn weigh(path: &Path, info: MediaInfo) -> MediaInfo {
+    MediaInfo { bytes: path.metadata().map_or(0, |m| m.len()), ..info }
 }
 
 fn ready(path: &Path, shared: &Shared, info: MediaInfo) {
@@ -154,6 +159,11 @@ impl Decoder {
             quarter_turns,
             hardware,
             codec: decoder.codec().map(|c| c.name().to_string()).unwrap_or_default(),
+            container: container(&input),
+            bitrate: if still { 0 } else { input.bit_rate().max(0) as u64 },
+            bytes: 0,
+            pixels: decoder.format().descriptor().map(|d| d.name().to_string()).unwrap_or_default(),
+            sound: sound_info(&input),
         };
         // Ne pas lire pour rien le son et les autres pistes.
         for mut s in input.streams_mut() {
@@ -192,6 +202,7 @@ impl Decoder {
         let mut emitted = 0u64;
         // Recul supplémentaire si la recherche a atterri après la cible.
         let mut back = 0.0;
+        let mut range = Range::default();
         loop {
             {
                 let mut s = shared.state.lock().unwrap();
@@ -201,6 +212,7 @@ impl Decoder {
                 if s.generation != generation {
                     generation = s.generation;
                     target = s.seek_to;
+                    range = s.range;
                     drop(s);
                     self.seek(target)?;
                     (offset, skipped, emitted, back) = (0.0, None, 0, 0.0);
@@ -210,7 +222,9 @@ impl Decoder {
                     }
                 }
             }
-            let next = match self.next()? {
+            // Au-delà du point de fin, le fichier est fini pour nous.
+            let next = self.next()?.filter(|d| d.time < range.end - 1e-6);
+            let next = match next {
                 // Les conteneurs MPEG visent mal : on repart de plus en plus tôt.
                 Some(d)
                     if emitted == 0
@@ -226,7 +240,7 @@ impl Decoder {
                     skipped = Some(d);
                     continue;
                 }
-                Some(d) => d,
+                Some(d) => Decoded { end: d.end.min(range.end), ..d },
                 None => {
                     if let Some(last) = skipped.take().filter(|_| emitted == 0) {
                         // Recherche au-delà de la fin : on montre la dernière image.
@@ -237,7 +251,7 @@ impl Decoder {
                             Err(Interrupt::Seek) => continue,
                         }
                     }
-                    let still = emitted <= 1 && target == 0.0;
+                    let still = emitted <= 1 && target == 0.0 && range == Range::default();
                     if still && self.info.kind == MediaKind::Video {
                         // Une seule image dans un conteneur vidéo : c'est une image.
                         self.info.kind = MediaKind::Image;
@@ -248,9 +262,12 @@ impl Decoder {
                         Some(Interrupt::Stop) => return Ok(()),
                         Some(Interrupt::Seek) => continue,
                         None => {
-                            offset += self.end;
-                            target = 0.0;
-                            self.seek(0.0)?;
+                            offset += self.end.min(range.end) - range.start;
+                            target = range.start;
+                            self.seek(target)?;
+                            if target > 0.0 {
+                                (skipped, emitted, back) = (None, 0, 0.0);
+                            }
                             continue;
                         }
                     }
@@ -398,7 +415,15 @@ impl Decoder {
         offset: f64,
         generation: u64,
     ) -> Result<Result<(), Interrupt>, Error> {
-        let limit = if self.info.kind == MediaKind::Image { MAX_IMAGE_SIDE } else { MAX_VIDEO_SIDE };
+        let limit = if self.info.kind == MediaKind::Image {
+            MAX_IMAGE_SIDE
+        } else {
+            let side = self.info.width.max(self.info.height);
+            match shared.state.lock().unwrap().reduce {
+                0 | 1 => MAX_VIDEO_SIDE,
+                by => (side / by).clamp(320, MAX_VIDEO_SIDE),
+            }
+        };
         let frame = match self.converter.run(decoded.frame, limit) {
             Ok(f) => f,
             Err(e) => {
@@ -485,6 +510,32 @@ fn audio(input: &format::context::Input) -> Result<MediaInfo, Error> {
         quarter_turns: 0,
         codec: format!("{:?}", stream.parameters().id()).to_lowercase(),
         hardware: false,
+        container: container(input),
+        bitrate: input.bit_rate().max(0) as u64,
+        bytes: 0,
+        pixels: String::new(),
+        sound: sound_info(input),
+    })
+}
+
+fn container(input: &format::context::Input) -> String {
+    // « mov,mp4,m4a,3gp » : le premier nom suffit.
+    input.format().name().split(',').next().unwrap_or_default().to_string()
+}
+
+fn sound_info(input: &format::context::Input) -> Option<SoundInfo> {
+    let stream = input.streams().best(media::Type::Audio)?;
+    let tracks = input.streams().filter(|s| s.parameters().medium() == media::Type::Audio).count();
+    // SAFETY: paramètres valides tant que le fichier est ouvert ; simple lecture.
+    let (rate, channels) = unsafe {
+        let p = stream.parameters();
+        ((*p.as_ptr()).sample_rate, (*p.as_ptr()).ch_layout.nb_channels)
+    };
+    Some(SoundInfo {
+        codec: format!("{:?}", stream.parameters().id()).to_lowercase(),
+        rate: rate.max(0) as u32,
+        channels: channels.max(0) as u32,
+        tracks,
     })
 }
 
