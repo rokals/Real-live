@@ -575,20 +575,31 @@ fn a_finished_clip_can_hand_over_to_the_preview() {
 
 #[test]
 fn picture_can_be_delayed() {
-    let Some(r) = rig() else { return };
-    let dir = tempfile::tempdir().unwrap();
     // Noir une seconde, puis blanc.
     let args = "-f lavfi -i color=black:s=320x180:r=50:d=4,drawbox=color=white:t=fill:enable='gte(t,1)' -c:v mpeg4 -q:v 2";
+    let dir = tempfile::tempdir().unwrap();
     let Some(f) = video(dir.path(), "v.mp4", args) else { return };
-    let id = r.engine.add(SourceSpec::File(f));
-    r.send(Command::Configure(id, playing(Playback { delay_ms: 600.0, ..Default::default() })));
-    r.until("prêt", |s| s.inputs.first().and_then(|i| i.media.as_ref()).is_some_and(|m| m.info.is_some()));
-    std::thread::sleep(Duration::from_millis(900));
-    r.mix(0, Mix::CutTo(Some(id)));
-    r.until("milieu", |_| r.media(id).position >= 1.15);
-    assert!(r.pixels(false)(0.5, 0.5)[0] < 60, "trop tôt");
-    r.until("fin du retard", |_| r.media(id).position >= 1.75);
-    assert!(r.pixels(false)(0.5, 0.5)[0] > 200, "trop tard");
+    for _ in 0..8 {
+        let Some(r) = rig() else { return };
+        let id = r.engine.add(SourceSpec::File(f.clone()));
+        r.send(Command::Configure(id, playing(Playback { delay_ms: 600.0, ..Default::default() })));
+        r.until("prêt", |s| {
+            s.inputs.first().and_then(|i| i.media.as_ref()).is_some_and(|m| m.info.is_some())
+        });
+        std::thread::sleep(Duration::from_millis(900));
+        r.mix(0, Mix::CutTo(Some(id)));
+        r.until("milieu", |_| r.media(id).position >= 1.15);
+        let early = r.pixels(false)(0.5, 0.5)[0];
+        // La machine d'essai a pu se figer entre les deux mesures : on recommence.
+        if r.media(id).position > 1.5 {
+            continue;
+        }
+        assert!(early < 60, "trop tôt");
+        r.until("fin du retard", |_| r.media(id).position >= 1.75);
+        assert!(r.pixels(false)(0.5, 0.5)[0] > 200, "trop tard");
+        return;
+    }
+    panic!("machine trop agitée pour conclure");
 }
 
 #[test]
