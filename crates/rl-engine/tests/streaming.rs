@@ -33,7 +33,7 @@ impl Drop for Server {
 fn server(port: u32, to: &Path) -> Option<Server> {
     let url = format!("rtmp://127.0.0.1:{port}/live/cle");
     let mut c = Process::new("ffmpeg");
-    c.args(["-v", "error", "-y", "-listen", "1", "-i", &url, "-c", "copy"])
+    c.args(["-v", "error", "-y", "-listen", "1", "-analyzeduration", "1000000", "-i", &url, "-c", "copy"])
         .args(["-flush_packets", "1", "-f", "mpegts"])
         .arg(to);
     c.stdin(std::process::Stdio::null()).spawn().ok().map(Server)
@@ -140,12 +140,11 @@ fn a_new_format_reconnects() {
     drop(a);
     let _b = server(23495, &dir.path().join("b.ts")).unwrap();
     until("retour", &e, |s| live(s, 0, 2));
-    drop(e);
-    // Sa fin ne se verrait pas toujours : ce serveur a pu hériter, sous Windows,
-    // d'une reconnexion déjà en cours. L'image arrivée suffit.
+    // Le serveur analyse quelques secondes de flux avant d'écrire. On n'attend pas
+    // sa fin : sous Windows, il a pu hériter d'une reconnexion déjà en cours.
     let begun = Instant::now();
     while width(&dir.path().join("b.ts")) != "640,360" {
-        assert!(begun.elapsed() < Duration::from_secs(15), "aucune image reçue");
+        assert!(begun.elapsed() < Duration::from_secs(30), "aucune image reçue");
         std::thread::sleep(Duration::from_millis(200));
     }
 }

@@ -38,7 +38,8 @@ fn server(url: &str, to: &Path) -> Option<Server> {
     if url.starts_with("rtmp") {
         c.args(["-listen", "1"]);
     }
-    c.args(["-i", url, "-c", "copy", "-flush_packets", "1", "-f", "mpegts"]).arg(to);
+    c.args(["-analyzeduration", "1000000", "-i", url, "-c", "copy", "-flush_packets", "1", "-f", "mpegts"])
+        .arg(to);
     c.stdin(std::process::Stdio::null()).spawn().ok().map(Server)
 }
 
