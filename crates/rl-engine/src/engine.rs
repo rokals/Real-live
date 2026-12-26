@@ -1,4 +1,4 @@
-use crate::input::{Input, InputInfo, add_scene, find, scene};
+use crate::input::{Input, InputInfo, add_scene, clean, find, scene};
 use crate::mixer::{Mix, MixInfo, Mixer};
 use crate::model::{InputConfig, InputId, MIXES, Playlist, Route, SourceSpec};
 use crate::model::{Listen, SpeakerConfig};
@@ -16,7 +16,7 @@ use rl_gpu::{Compositor, Draw, Fill, Rect, Target};
 use rl_media::Player;
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Acquire, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -107,7 +107,7 @@ pub struct Snapshot {
     pub format: VideoFormat,
     pub mixes: [MixInfo; MIXES],
     /// Entrées envoyées telles quelles vers une sortie.
-    pub feeds: Vec<(InputId, Target)>,
+    pub feeds: Vec<(Route, Target)>,
     pub sending: Vec<SendingStatus>,
     pub recordings: Vec<RecordingStatus>,
     pub streams: Vec<StreamingStatus>,
@@ -122,7 +122,7 @@ impl Snapshot {
         match route {
             Route::Program(n) => self.mixes.get(n).map(|m| &m.program_target),
             Route::Preview(n) => self.mixes.get(n).map(|m| &m.preview_target),
-            Route::Input(id) => self.feeds.iter().find(|f| f.0 == id).map(|f| &f.1),
+            Route::Input(_) | Route::Clean(_) => self.feeds.iter().find(|f| f.0 == route).map(|f| &f.1),
             Route::Black => None,
         }
     }
@@ -222,9 +222,11 @@ struct Worker {
     mixes: [Mixer; MIXES],
     dual: bool,
     routes: Vec<Route>,
-    feeds: Vec<(InputId, Target)>,
+    feeds: Vec<(Route, Target)>,
     sending: Vec<Outgoing>,
     recordings: Vec<Recordist>,
+    /// Enregistrements dont l'encodeur se prépare.
+    opening: Arc<AtomicUsize>,
     /// Fichiers qui se referment.
     closing: Vec<Recordist>,
     streams: Vec<Streamer>,
@@ -265,6 +267,7 @@ impl Worker {
             feeds: Vec::new(),
             sending: Vec::new(),
             recordings: Vec::new(),
+            opening: Default::default(),
             closing: Vec::new(),
             streams: Vec::new(),
             ending: Vec::new(),
@@ -334,7 +337,10 @@ impl Worker {
         for s in &mut self.sending {
             s.listen(Sound::of(s.config.route, &self.inputs, &self.mixes));
         }
+        // Lu une seule fois : tous ceux d'un même départ partent à la même image.
+        let ready = self.opening.load(Acquire) == 0;
         for r in &mut self.recordings {
+            r.start(ready);
             let block = Sound::of(r.config.route, &self.inputs, &self.mixes);
             r.listen(block, tick.skipped + 1);
         }
@@ -511,9 +517,17 @@ impl Worker {
             let same = old.iter().position(|o| o.config.path == config.path);
             self.recordings.push(match same {
                 Some(n) => old.remove(n),
-                None => Recordist::new(config, self.format),
+                None => Recordist::new(config, self.format, &self.opening),
             });
         }
+        self.sound.clean = self
+            .recordings
+            .iter()
+            .filter_map(|r| match r.config.route {
+                Route::Clean(id) => Some(id),
+                _ => None,
+            })
+            .collect();
         // Un échec reste affiché jusqu'à la commande suivante.
         self.closing.retain(|c| !c.finished());
         // Un échec déjà affiché n'a plus rien à refermer.
@@ -558,20 +572,21 @@ impl Worker {
         let routed = |r: &Route| matches!(r, Route::Program(1) | Route::Preview(1));
         let sent = self.sending.iter().map(|s| s.config.route);
         let streamed = self.streams.iter().map(|s| s.config.route);
-        let recorded = self.recordings.iter().map(|r| r.config.route);
+        let filmed = self.recordings.iter().filter(|r| r.config.settings.is_some());
+        let recorded = filmed.map(|r| r.config.route);
         let routes: Vec<_> =
             self.routes.iter().copied().chain(sent).chain(recorded).chain(streamed).collect();
         let second = self.dual || routes.iter().any(routed);
         self.mixes[1].enable(&self.comp, self.format, second);
         let mut feeds = Vec::new();
         for r in &routes {
-            if let Route::Input(id) = *r
+            if let Some(id) = r.input()
                 && find(&self.inputs, Some(id)).is_some()
-                && !feeds.iter().any(|f: &(InputId, Target)| f.0 == id)
+                && !feeds.iter().any(|f: &(Route, Target)| f.0 == *r)
             {
-                let old = self.feeds.iter().find(|f| f.0 == id).map(|f| f.1.clone());
+                let old = self.feeds.iter().find(|f| f.0 == *r).map(|f| f.1.clone());
                 let new = || self.comp.create_target(self.format.width, self.format.height);
-                feeds.push((id, old.unwrap_or_else(new)));
+                feeds.push((*r, old.unwrap_or_else(new)));
             }
         }
         self.feeds = feeds;
@@ -606,7 +621,12 @@ impl Worker {
         let mixes = || self.mixes.iter().filter(|m| m.enabled);
         let seen: Vec<HashSet<InputId>> = self.mixes.iter().map(|m| m.on_air(&self.inputs)).collect();
         let mut direct = HashSet::new();
-        self.feeds.iter().for_each(|f| add_scene(&self.inputs, f.0, &mut direct));
+        // Enregistrer une entrée n'est pas la mettre à l'antenne : ni voyant rouge, ni
+        // départ automatique.
+        let sent = self.sending.iter().map(|s| s.config.route);
+        let streamed = self.streams.iter().map(|s| s.config.route);
+        let shown = self.routes.iter().copied().chain(sent).chain(streamed);
+        shown.filter_map(Route::input).for_each(|id| add_scene(&self.inputs, id, &mut direct));
         let previews: Vec<_> = mixes().filter_map(|m| m.preview).collect();
         let armed: Vec<_> = mixes().filter_map(|m| m.config.stinger).collect();
         for i in &mut self.inputs {
@@ -642,8 +662,12 @@ impl Worker {
         for m in self.mixes.iter().filter(|m| m.enabled) {
             m.draw(inputs, aspect, seconds, &mut passes);
         }
-        for (id, target) in &self.feeds {
-            passes.push((target, scene(inputs, Some(*id), aspect, seconds)));
+        for (route, target) in &self.feeds {
+            let draws = match route {
+                Route::Clean(id) => clean(inputs, *id, aspect, seconds),
+                r => scene(inputs, r.input(), aspect, seconds),
+            };
+            passes.push((target, draws));
         }
 
         // Les vignettes sont réparties sur plusieurs images pour lisser la charge.
@@ -658,7 +682,7 @@ impl Worker {
             let target = match route {
                 Route::Program(n) => self.mixes.get(n).map(Mixer::program_target),
                 Route::Preview(n) => self.mixes.get(n).map(Mixer::preview_target),
-                Route::Input(id) => self.feeds.iter().find(|f| f.0 == id).map(|f| &f.1),
+                Route::Input(_) | Route::Clean(_) => self.feeds.iter().find(|f| f.0 == route).map(|f| &f.1),
                 Route::Black => None,
             };
             target.unwrap_or(&self.black)

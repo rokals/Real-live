@@ -142,7 +142,19 @@ pub enum Route {
     Preview(usize),
     /// Une entrée en permanence, quoi que fassent les programmes.
     Input(InputId),
+    /// Une entrée telle qu'elle arrive, image et son : ni recadrage, ni couleurs,
+    /// ni calques, ni volume. Une composition, elle, n'a que ses calques.
+    Clean(InputId),
     Black,
+}
+
+impl Route {
+    pub fn input(self) -> Option<InputId> {
+        match self {
+            Self::Input(id) | Self::Clean(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -58,6 +58,8 @@ pub struct Session {
     pub multiview: Multiview,
     /// Entrées écoutées seules ; le temps d'une vérification, jamais enregistré.
     pub solo: Vec<InputId>,
+    /// Entrées enregistrées chacune dans son fichier.
+    pub iso: Vec<InputId>,
 }
 
 impl Session {
@@ -175,6 +177,7 @@ impl Session {
             o.route = Route::Black;
         }
         self.multiview.forget(id);
+        self.iso.retain(|i| *i != id);
         engine.send(Command::Remove(id));
     }
 

@@ -409,7 +409,7 @@ fn route_name(session: &Session, route: Route) -> String {
     match route {
         Route::Program(n) => format!("{} {}", t("Programme", "Program"), n + 1),
         Route::Preview(n) => format!("{} {}", t("Aperçu", "Preview"), n + 1),
-        Route::Input(id) => {
+        Route::Input(id) | Route::Clean(id) => {
             let number = session.items.iter().position(|i| i.id == id).map_or(0, |n| n + 1);
             format!("{}  {}", number, session.name(Some(id)))
         }

@@ -5,7 +5,7 @@ use crate::mixer::Mixer;
 use crate::model::{InputId, Listen, MIXES, Route, SpeakerConfig, Strip};
 use crossbeam_channel::Sender;
 use rl_audio::{
-    Frame, Level, Loudness, Meter, Processor, RATE, Reduction, SILENCE, Speaker, SpeakerState, gain,
+    Effects, Frame, Level, Loudness, Meter, Processor, RATE, Reduction, SILENCE, Speaker, SpeakerState, gain,
 };
 use rl_core::FrameRate;
 
@@ -26,9 +26,26 @@ pub(crate) struct Channel {
     /// A déjà fait du bruit : sa tranche mérite d'être montrée.
     pub heard: bool,
     block: Vec<Frame>,
+    /// Son d'origine, pour un enregistrement à part ; vide sinon.
+    clean: Vec<Frame>,
+    /// Le retard d'origine, qui garde le son en face de l'image.
+    clean_delay: Option<Box<Processor>>,
 }
 
 impl Channel {
+    /// Prend le son tel qu'il arrive. Seul le retard est gardé : il cale le son sur
+    /// l'image.
+    fn keep(&mut self, block: &[Frame], sounding: bool, delay_ms: f32) {
+        self.clean.clear();
+        if sounding {
+            self.clean.extend(block);
+        } else {
+            self.clean.resize(block.len(), SILENCE);
+        }
+        let delay = self.clean_delay.get_or_insert_default();
+        delay.run(&mut self.clean, &Effects { delay_ms, ..Default::default() });
+    }
+
     pub fn level(&self) -> Level {
         self.meter.level()
     }
@@ -98,6 +115,8 @@ pub(crate) struct Sound {
     speakers: Vec<(SpeakerConfig, Speaker)>,
     /// Entrées écoutées seules, au casque.
     pub solo: Vec<InputId>,
+    /// Entrées dont on veut aussi le son d'origine.
+    pub clean: Vec<InputId>,
     monitor: Vec<Frame>,
     /// Part du programme dans l'écoute : zéro dès qu'une entrée est en solo.
     rest: f32,
@@ -161,6 +180,10 @@ impl Sound {
                 Some(i) if !i.config.sound.mute => &i.channel.block,
                 _ => mixers[0].master.quiet(),
             },
+            Route::Clean(id) => match inputs.iter().find(|i| i.id == id) {
+                Some(i) if !i.channel.clean.is_empty() => &i.channel.clean,
+                _ => mixers[0].master.quiet(),
+            },
             Route::Black => mixers[0].master.quiet(),
         }
     }
@@ -188,6 +211,11 @@ impl Sound {
             let picture = i.has_picture();
             let c = &mut i.channel;
             c.heard |= sounding;
+            if self.clean.contains(&i.id) {
+                c.keep(&block, sounding, config.effects.delay_ms);
+            } else if c.clean_delay.take().is_some() {
+                c.clean = Vec::new();
+            }
             if sounding {
                 c.tail = RATE as usize / 2 + (config.effects.delay_ms * RATE as f32 / 1000.0) as usize;
             } else if c.tail > 0 {

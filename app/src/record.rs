@@ -1,15 +1,18 @@
-//! Enregistrement des programmes : un bouton dans la barre, une fenêtre pour
+//! Enregistrement des programmes et des sources : un bouton dans la barre, une fenêtre pour
 //! choisir où, comment, et tout lancer ou arrêter d'un coup.
 use crate::disk;
-use crate::files::Files;
+use crate::files::{Files, Kind};
 use crate::i18n::t;
 use crate::session::{Session, View};
 use crate::theme;
 use eframe::egui::{self, RichText};
 use rl_engine::media::{
-    Codec, Container, Encoder, Maker, RecordSettings, SOUND_BITS, encoders, nvidia_outdated,
+    Codec, Container, Encoder, Maker, RecordSettings, SOUND_BITS, WAVE_BITS, encoders, nvidia_outdated,
 };
-use rl_engine::{Command, Engine, MIXES, Recording, RecordingState, Route, Snapshot, VideoFormat};
+use rl_engine::{
+    Command, Driver, Engine, InputId, MIXES, Recording, RecordingState, Route, Snapshot, SourceSpec,
+    VideoFormat,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -51,6 +54,8 @@ pub struct Preferences {
     quality: Quality,
     container: Container,
     programs: [bool; MIXES],
+    /// Sources à part avec leurs réglages, plutôt que telles qu'elles arrivent.
+    adjusted: bool,
 }
 
 impl Default for Preferences {
@@ -62,6 +67,7 @@ impl Default for Preferences {
             quality: Quality::Good,
             container: Container::Mp4,
             programs: [true, false],
+            adjusted: false,
         }
     }
 }
@@ -101,8 +107,28 @@ impl Preferences {
         }
     }
 
-    /// Un fichier par programme choisi. Hors double réal, il n'y en a qu'un.
-    fn recordings(&self, format: VideoFormat, view: View, now: &str) -> Vec<Recording> {
+    /// Un fichier par programme choisi, et un par source à part.
+    fn recordings(&self, format: VideoFormat, session: &Session, now: &str) -> Vec<Recording> {
+        let sources = session.iso.iter().filter_map(|id| self.source(format, session, *id, now));
+        self.programs(format, session.view, now).into_iter().chain(sources).collect()
+    }
+
+    /// Une source, image et son, ou son seul si elle n'a que cela.
+    fn source(&self, format: VideoFormat, session: &Session, id: InputId, now: &str) -> Option<Recording> {
+        let n = session.items.iter().position(|i| i.id == id)?;
+        let item = &session.items[n];
+        let settings = (!is_sound(&item.spec)).then(|| self.settings(format));
+        let extension = settings.map_or("wav", |s| s.container.extension());
+        let name = format!("Real-Live {now} ISO {} {}", n + 1, item.name);
+        Some(Recording {
+            path: self.folder().join(format!("{}.{extension}", file_name(&name))),
+            route: if self.adjusted { Route::Input(id) } else { Route::Clean(id) },
+            settings,
+        })
+    }
+
+    /// Hors double réal, il n'y a qu'un programme.
+    fn programs(&self, format: VideoFormat, view: View, now: &str) -> Vec<Recording> {
         let chosen = self.chosen(view);
         let several = chosen.len() > 1 || chosen == [1];
         let file = |n: usize| {
@@ -111,7 +137,7 @@ impl Preferences {
             Recording {
                 path: self.folder().join(name),
                 route: Route::Program(n),
-                settings: self.settings(format),
+                settings: Some(self.settings(format)),
             }
         };
         chosen.into_iter().map(file).collect()
@@ -123,6 +149,26 @@ impl Preferences {
             _ => (0..MIXES).filter(|n| self.programs[*n]).collect(),
         }
     }
+}
+
+/// Un nom accepté par tous les systèmes.
+fn file_name(name: &str) -> String {
+    let safe = |c: char| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c };
+    let name: String = name.chars().map(safe).take(120).collect();
+    name.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches('.').to_string()
+}
+
+/// Un micro ou un fichier son : rien à filmer.
+fn is_sound(spec: &SourceSpec) -> bool {
+    match spec {
+        SourceSpec::Capture(c) => c.driver == Driver::Sound,
+        SourceSpec::File(f) => Kind::Sound.accepts(f),
+        _ => false,
+    }
+}
+
+fn now() -> String {
+    jiff::ZonedDateTime::now().strftime("%Y-%m-%d %Hh%Mm%S").to_string()
 }
 
 #[derive(Default)]
@@ -190,7 +236,7 @@ impl Recorder {
 
     pub fn button(&mut self, ui: &mut egui::Ui, snap: &Snapshot, preferences: &Preferences, time: bool) {
         let running = self.is_running(snap);
-        let left = if running { self.left(snap, preferences) } else { None };
+        let left = if running { self.left(snap.format, preferences, None) } else { None };
         let trouble = self.has_trouble(snap, left);
         let longest = snap.recordings.iter().map(|r| r.seconds).fold(0.0, f64::max);
         let text = if running && time { format!("REC {}", clock(longest)) } else { "REC".into() };
@@ -200,7 +246,7 @@ impl Recorder {
         } else if running {
             button = button.fill(theme::LIVE);
         }
-        let hint = t("Enregistrer le programme", "Record the program");
+        let hint = t("Enregistrer le programme et les sources", "Record the program and sources");
         if ui.add(button).on_hover_text(hint).clicked() {
             self.open = !self.open;
             if self.open && self.encoders.is_none() && self.search.is_none() {
@@ -221,24 +267,47 @@ impl Recorder {
     }
 
     /// Temps d'enregistrement que permet encore le disque.
-    fn left(&mut self, snap: &Snapshot, preferences: &Preferences) -> Option<Duration> {
+    /// `session` : pour ce qui serait enregistré, tant que rien ne l'est.
+    fn left(
+        &mut self,
+        f: VideoFormat,
+        preferences: &Preferences,
+        session: Option<&Session>,
+    ) -> Option<Duration> {
         if self.free.is_none_or(|f| f.0.elapsed() > REFRESH) {
             self.free = Some((Instant::now(), disk::free(&preferences.folder())));
         }
-        let files = match self.active.len() {
-            0 => preferences.chosen(View::Full).len(),
-            n => n,
+        let planned = || session.map(|s| preferences.recordings(f, s, "")).unwrap_or_default();
+        let list = if self.active.is_empty() { planned() } else { self.active.clone() };
+        let bits = |r: &Recording| match r.settings {
+            Some(s) => s.megabits as f64 * 1e6 + SOUND_BITS as f64,
+            None => WAVE_BITS as f64,
         };
-        let bits = preferences.megabits(snap.format) as f64 * 1e6 + SOUND_BITS as f64;
-        let bytes = bits / 8.0 * files.max(1) as f64;
-        self.free?.1.map(|free| Duration::from_secs_f64(free as f64 / bytes))
+        let bits: f64 = list.iter().map(bits).sum();
+        let free = self.free?.1?;
+        (bits > 0.0).then(|| Duration::from_secs_f64(free as f64 * 8.0 / bits))
     }
 
-    /// Lance un nouveau fichier par programme choisi.
-    pub fn start(&mut self, engine: &Engine, format: VideoFormat, view: View, p: &Preferences) {
-        let now = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %Hh%Mm%S").to_string();
+    /// Lance un nouveau fichier par programme et par source choisis.
+    pub fn start(&mut self, engine: &Engine, format: VideoFormat, session: &Session, p: &Preferences) {
         self.free = None;
-        self.send(engine, p.recordings(format, view, &now));
+        self.send(engine, p.recordings(format, session, &now()));
+    }
+
+    /// Une source se coche ou se décoche sans toucher aux autres fichiers.
+    fn follow(&mut self, engine: &Engine, format: VideoFormat, session: &Session, p: &Preferences) {
+        let is = |r: &Recording, id| r.route.input() == Some(id);
+        let gone = |r: &Recording| r.route.input().is_some_and(|id| !session.iso.contains(&id));
+        let new = session.iso.iter().filter(|id| !self.active.iter().any(|r| is(r, **id)));
+        let new: Vec<_> = new.filter_map(|id| p.source(format, session, *id, &now())).collect();
+        if new.is_empty() && !self.active.iter().any(gone) {
+            return;
+        }
+        let mut list = self.active.clone();
+        list.retain(|r| !gone(r));
+        list.extend(new);
+        engine.send(Command::Record(list.clone()));
+        self.active = list;
     }
 
     fn send(&mut self, engine: &Engine, list: Vec<Recording>) {
@@ -250,7 +319,7 @@ impl Recorder {
         &mut self,
         ctx: &egui::Context,
         engine: &Engine,
-        session: &Session,
+        session: &mut Session,
         snap: &Snapshot,
         files: &Files,
         preferences: &mut Preferences,
@@ -268,7 +337,7 @@ impl Recorder {
             .show(ctx, |ui| {
                 ui.set_width(420.0);
                 let running = self.is_running(snap);
-                let ready = !preferences.chosen(session.view).is_empty();
+                let ready = !preferences.chosen(session.view).is_empty() || !session.iso.is_empty();
                 let (text, fill) = match running {
                     true => (t("Arrêter l'enregistrement", "Stop recording"), theme::LIVE),
                     false => (t("Enregistrer", "Record"), theme::CARD),
@@ -280,15 +349,22 @@ impl Recorder {
                         self.free = None;
                         self.send(engine, Vec::new());
                     } else {
-                        self.start(engine, snap.format, session.view, preferences);
+                        self.start(engine, snap.format, session, preferences);
                     }
                 }
-                self.status(ui, snap);
+                egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| self.status(ui, snap));
                 ui.separator();
                 // En cours de route, changer ces réglages ne vaudrait que pour la suite.
-                ui.add_enabled_ui(!running, |ui| self.options(ui, session, snap, files, preferences));
-                self.room(ui, snap, preferences);
+                if !running {
+                    self.options(ui, session, snap, files, preferences);
+                    ui.separator();
+                }
+                sources(ui, session, preferences, running);
+                self.room(ui, snap.format, session, preferences);
             });
+        if !self.active.is_empty() {
+            self.follow(engine, snap.format, session, preferences);
+        }
         self.open = open;
     }
 
@@ -412,8 +488,8 @@ impl Recorder {
         }
     }
 
-    fn room(&mut self, ui: &mut egui::Ui, snap: &Snapshot, p: &Preferences) {
-        let left = self.left(snap, p);
+    fn room(&mut self, ui: &mut egui::Ui, format: VideoFormat, session: &Session, p: &Preferences) {
+        let left = self.left(format, p, Some(session));
         ui.horizontal(|ui| {
             let folder = p.folder();
             if ui
@@ -429,6 +505,70 @@ impl Recorder {
             }
         });
     }
+}
+
+/// Sources à enregistrer chacune dans son fichier. Se change aussi en cours de route.
+fn sources(ui: &mut egui::Ui, session: &mut Session, p: &mut Preferences, running: bool) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(t("Sources à part (ISO)", "Separate sources (ISO)")).strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let all = |live: bool| {
+                let wanted = |i: &&crate::session::Item| !live || matches!(i.spec, SourceSpec::Capture(_));
+                session.items.iter().filter(wanted).map(|i| i.id).collect::<Vec<_>>()
+            };
+            let mut chosen = None;
+            if ui.small_button(t("Aucune", "None")).clicked() {
+                chosen = Some(Vec::new());
+            }
+            if ui.small_button(t("Toutes", "All")).clicked() {
+                chosen = Some(all(false));
+            }
+            if ui.small_button(t("En direct", "Live ones")).clicked() {
+                chosen = Some(all(true));
+            }
+            if let Some(list) = chosen {
+                session.iso = list;
+            }
+        });
+    });
+    let hint = t(
+        "Un fichier par source, tous partis à la même image : tout peut se remonter après.",
+        "One file per source, all starting on the same frame: everything can be re-edited later.",
+    );
+    ui.colored_label(theme::MUTED, hint);
+    egui::ScrollArea::vertical().max_height(132.0).id_salt("iso").show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for (n, item) in session.items.iter().enumerate() {
+            let mut on = session.iso.contains(&item.id);
+            let text = format!("{}  {}", n + 1, item.name);
+            let kind = if is_sound(&item.spec) { t("son", "sound") } else { "" };
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut on, text).changed() {
+                    match on {
+                        true => session.iso.push(item.id),
+                        false => session.iso.retain(|i| *i != item.id),
+                    }
+                }
+                ui.colored_label(theme::MUTED, kind);
+            });
+        }
+    });
+    if running {
+        return;
+    }
+    ui.horizontal(|ui| {
+        let raw = t(
+            "Image entière et son d'origine : ni couleurs, ni fond vert, ni calques, ni volume, ni muet.",
+            "Whole picture and original sound: no colors, key, layers, volume or mute.",
+        );
+        ui.radio_value(&mut p.adjusted, false, t("Brutes", "Raw")).on_hover_text(raw);
+        let set = t(
+            "Comme dans le show, avec les réglages de l'inspecteur.",
+            "As in the show, with the inspector settings.",
+        );
+        ui.radio_value(&mut p.adjusted, true, t("Avec leurs réglages", "With their settings"))
+            .on_hover_text(set);
+    });
 }
 
 fn nvidia_warning(found: Option<&[Encoder]>) -> bool {
@@ -469,12 +609,40 @@ fn encoder(ui: &mut egui::Ui, found: &[Encoder], p: &mut Preferences) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::Item;
+
+    fn session(view: View) -> Session {
+        Session { view, ..Default::default() }
+    }
+
+    #[test]
+    fn sources_get_a_readable_name() {
+        let p = Preferences { folder: Some("/films".into()), ..Default::default() };
+        let mut s = session(View::Single);
+        let item = |id, name: &str, spec| {
+            let config = rl_engine::InputConfig::default();
+            Item { id: InputId(id), spec, name: name.into(), config }
+        };
+        s.items = vec![
+            item(4, "Caméra : scène / jardin?", SourceSpec::Bars),
+            item(9, "Voix", SourceSpec::File("/sons/voix.WAV".into())),
+        ];
+        s.iso = vec![InputId(9), InputId(4), InputId(77)];
+        let list = p.recordings(VideoFormat::default(), &s, "J");
+        let names: Vec<_> = list.iter().map(|r| r.path.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            ["Real-Live J.mp4", "Real-Live J ISO 2 Voix.wav", "Real-Live J ISO 1 Caméra scène jardin.mp4"]
+        );
+        assert_eq!(list[1].settings, None);
+        assert_eq!(list[2].route, Route::Clean(InputId(4)));
+    }
 
     #[test]
     fn files_are_named_after_their_program() {
         let mut p = Preferences { folder: Some("/films".into()), ..Default::default() };
         let names = |p: &Preferences, view| -> Vec<String> {
-            let list = p.recordings(VideoFormat::default(), view, "2026-12-26 21h30m05");
+            let list = p.recordings(VideoFormat::default(), &session(view), "2026-12-26 21h30m05");
             list.iter().map(|r| r.path.file_name().unwrap().to_string_lossy().into_owned()).collect()
         };
         assert_eq!(names(&p, View::Single), ["Real-Live 2026-12-26 21h30m05.mp4"]);

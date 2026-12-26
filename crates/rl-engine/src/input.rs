@@ -1,4 +1,4 @@
-use crate::model::{AtEnd, InputConfig, InputId, MAX_PICTURE_DELAY_MS, MIXES, SourceSpec};
+use crate::model::{AtEnd, InputConfig, InputId, MAX_PICTURE_DELAY_MS, MIXES, Placement, SourceSpec};
 use crate::playlist::{ListPlayer, ListStatus};
 use crate::sound::Channel;
 use crossbeam_channel::Receiver;
@@ -264,7 +264,7 @@ pub(crate) fn find(inputs: &[Input], id: Option<InputId>) -> Option<&Input> {
 /// incrustation mais sans ses calques.
 pub(crate) fn placed<'a>(
     input: &'a Input,
-    placement: &crate::model::Placement,
+    placement: &Placement,
     output: f32,
     seconds: f32,
 ) -> Vec<Draw<'a>> {
@@ -287,6 +287,22 @@ pub(crate) fn scene(inputs: &[Input], id: Option<InputId>, output: f32, seconds:
         source.map_or(Vec::new(), |s| placed(s, &l.placement, output, seconds))
     });
     base.into_iter().chain(layers).collect()
+}
+
+/// L'entrée telle qu'elle arrive, sans aucun réglage.
+pub(crate) fn clean(inputs: &[Input], id: InputId, output: f32, seconds: f32) -> Vec<Draw<'_>> {
+    match find(inputs, Some(id)) {
+        Some(i) if i.spec != SourceSpec::Scene => {
+            let whole = Placement::default();
+            let draw = |(fill, aspect, opacity)| {
+                let mut draw = whole.draw(fill, aspect, output);
+                draw.opacity *= opacity;
+                draw
+            };
+            i.pictures(output, seconds).into_iter().map(draw).collect()
+        }
+        _ => scene(inputs, Some(id), output, seconds),
+    }
 }
 
 /// Ajoute une entrée et ses calques visibles.

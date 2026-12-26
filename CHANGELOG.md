@@ -1,5 +1,17 @@
 # Journal des versions
 
+## 0.5.8
+
+Enregistrement ISO.
+
+- Dans la fenêtre REC, coche les sources à garder à part : un fichier par source, image et son, en plus du programme
+- Tous les fichiers démarrent à la même image : ils se posent alignés dans le logiciel de montage
+- Sources brutes, image entière et son d'origine même si la tranche est muette, ou avec leurs réglages, au choix
+- Un micro ou un fichier son donne un WAV 24 bits, sans limite de durée
+- Une source se coche ou se décoche en plein enregistrement, sans toucher aux autres
+- Enregistrer une source à part ne la met pas à l'antenne : ni voyant rouge sur la caméra, ni départ de la vidéo
+- La liste des sources est gardée dans le projet, et reprise après une chute
+
 ## 0.5.7
 
 Le socle : un logiciel qui ne lâche pas.

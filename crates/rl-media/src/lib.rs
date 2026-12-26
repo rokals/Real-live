@@ -22,6 +22,7 @@ mod program;
 mod record;
 mod screen;
 mod sound;
+mod wave;
 mod web;
 
 pub use broadcast::{
@@ -39,6 +40,7 @@ pub use record::{Container, DISK_FULL, RecordSettings, Recorder, SOUND_BITS};
 pub use rl_audio::Channels;
 pub use screen::screens;
 pub use sound::measure as measure_loudness;
+pub use wave::{WAVE_BITS, WaveWriter};
 pub use web::browser;
 
 /// À appeler une fois au démarrage.

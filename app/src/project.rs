@@ -55,6 +55,9 @@ pub struct Project {
     take_fade: bool,
     #[serde(default)]
     outputs: Vec<Output>,
+    /// Entrées enregistrées à part.
+    #[serde(default)]
+    iso: Vec<InputId>,
 }
 
 impl Project {
@@ -89,6 +92,7 @@ impl Project {
             view: session.view,
             take_fade: session.take_fade,
             outputs: session.outputs.clone(),
+            iso: session.iso.clone(),
         }
     }
 
@@ -181,6 +185,7 @@ impl Project {
             take_fade: self.take_fade,
             outputs: self.outputs,
             multiview: self.multiview,
+            iso: self.iso,
         };
         session.set_view(engine, self.view);
     }
@@ -224,6 +229,7 @@ mod tests {
             view: View::Full,
             take_fade: true,
             outputs: vec![Output::sample(Route::Input(InputId(7)))],
+            iso: vec![InputId(2)],
         }
     }
 

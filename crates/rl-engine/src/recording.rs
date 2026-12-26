@@ -1,4 +1,4 @@
-//! Enregistrements : un fil par fichier. Rien ne se perd entre l'image et le
+//! Enregistrements : un fil par fichier, tous partis à la même image. Rien ne se perd entre l'image et le
 //! son : une image manquante est remplacée par la précédente.
 use crate::feed::{Feed, Shot};
 use crate::model::Route;
@@ -7,8 +7,9 @@ use rl_audio::Frame;
 use rl_core::Hold;
 use rl_core::{FrameRate, VideoFormat};
 use rl_gpu::{Compositor, Target, nv12_size};
-use rl_media::{DISK_FULL, RecordSettings, Recorder};
+use rl_media::{DISK_FULL, RecordSettings, Recorder, WaveWriter};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -16,13 +17,16 @@ use std::time::{Duration, Instant};
 /// Après une panne, on rouvre un fichier ; trop de pannes d'affilée, on renonce.
 const TRIES: u32 = 3;
 const CALM: Duration = Duration::from_secs(10);
+/// Un encodeur qui n'en finit pas de s'ouvrir ne retient pas les autres.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Un fichier et ce qu'il enregistre.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recording {
     pub path: PathBuf,
     pub route: Route,
-    pub settings: RecordSettings,
+    /// Rien : le son seul, dans un fichier WAV.
+    pub settings: Option<RecordSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,18 +54,42 @@ pub struct RecordingStatus {
     pub encoder: String,
 }
 
+/// Ce que reçoit le fil : des images avec leur son, ou le son seul.
+#[derive(Clone)]
+enum Way {
+    Picture(Sender<Shot>),
+    Sound(Sender<Vec<Frame>>),
+}
+
+/// Compte un encodeur qui s'ouvre, jusqu'à ce qu'il soit prêt ou qu'il renonce.
+struct Opening(Arc<AtomicUsize>);
+
+impl Opening {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub(crate) struct Recordist {
     pub config: Recording,
     feed: Feed,
     /// Fermé à l'arrêt.
-    tx: Option<Sender<Shot>>,
+    tx: Option<Way>,
+    asked: Instant,
+    started: bool,
     status: Arc<Mutex<RecordingStatus>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Recordist {
-    pub fn new(config: Recording, format: VideoFormat) -> Self {
-        let (tx, rx) = unbounded();
+    pub fn new(config: Recording, format: VideoFormat, opening: &Arc<AtomicUsize>) -> Self {
         let status = Arc::new(Mutex::new(RecordingStatus {
             path: config.path.clone(),
             route: config.route,
@@ -72,37 +100,60 @@ impl Recordist {
             files: 0,
             encoder: String::new(),
         }));
-        let writer = Writer {
-            path: config.path.clone(),
-            settings: config.settings,
-            status: status.clone(),
-            file: None,
-            before: Default::default(),
-            tries: 0,
-            opened: Instant::now(),
+        let opening = Opening::new(opening);
+        let (path, shared) = (config.path.clone(), status.clone());
+        let builder = std::thread::Builder::new().name("enregistrement".into());
+        let (tx, thread) = match config.settings {
+            Some(settings) => {
+                let (tx, rx) = unbounded();
+                let writer = Writer {
+                    path,
+                    settings,
+                    status: shared,
+                    file: None,
+                    before: Default::default(),
+                    tries: 0,
+                    opened: Instant::now(),
+                };
+                let format = (nv12_size(format.width, format.height), format.rate);
+                (Way::Picture(tx), builder.spawn(move || writer.run(rx, format, opening)))
+            }
+            None => {
+                let (tx, rx) = unbounded();
+                (Way::Sound(tx), builder.spawn(move || write_sound(&path, &shared, rx, opening)))
+            }
         };
-        let format = (nv12_size(format.width, format.height), format.rate);
-        let thread = std::thread::Builder::new()
-            .name("enregistrement".into())
-            .spawn(move || writer.run(rx, format))
-            .map_err(|e| status.hold().state = RecordingState::Failed(e.to_string()))
-            .ok();
-        Self { config, feed: Feed::default(), tx: Some(tx), status, thread }
+        let thread = thread.map_err(|e| status.hold().state = RecordingState::Failed(e.to_string())).ok();
+        let (feed, asked) = (Feed::default(), Instant::now());
+        Self { config, feed, tx: Some(tx), asked, started: false, status, thread }
+    }
+
+    /// Part quand tous ceux lancés avec lui sont prêts : une fois au montage, les
+    /// fichiers sont alignés dès leur première image.
+    pub fn start(&mut self, ready: bool) {
+        if !self.started && (ready || self.asked.elapsed() > PATIENCE) {
+            self.started = self.status.hold().state == RecordingState::Running;
+        }
     }
 
     fn running(&self) -> bool {
-        self.tx.is_some() && self.status.hold().state == RecordingState::Running
+        self.started && self.status.hold().state == RecordingState::Running
     }
 
     /// Le temps passe : `elapsed` images, et leur son.
     pub fn listen(&mut self, block: &[Frame], elapsed: u64) {
-        if self.running() {
-            self.feed.listen(block, elapsed);
+        if !self.running() {
+            return;
+        }
+        match &self.tx {
+            Some(Way::Picture(_)) => self.feed.listen(block, elapsed),
+            Some(Way::Sound(tx)) => _ = tx.send(block.to_vec()),
+            None => {}
         }
     }
 
     pub fn push(&mut self, comp: &Compositor, target: &Target, rate: FrameRate) {
-        let Some(tx) = self.tx.clone().filter(|_| self.running()) else { return };
+        let Some(Way::Picture(tx)) = self.tx.clone().filter(|_| self.running()) else { return };
         self.feed.push(comp, target, rate, move |shot| _ = tx.send(shot));
     }
 
@@ -156,7 +207,7 @@ struct Writer {
 }
 
 impl Writer {
-    fn run(mut self, rx: Receiver<Shot>, format: ((u32, u32), FrameRate)) {
+    fn run(mut self, rx: Receiver<Shot>, format: ((u32, u32), FrameRate), opening: Opening) {
         // L'encodeur s'ouvre avant la première image : le début n'est pas haché.
         let mut done = self.open(format, 0);
         if done.is_ok() {
@@ -165,6 +216,7 @@ impl Writer {
                 s.state = RecordingState::Running;
             }
         }
+        drop(opening);
         while done.is_ok() {
             let Ok(shot) = rx.recv() else { break };
             done = self.write(shot);
@@ -179,9 +231,7 @@ impl Writer {
     fn open(&mut self, format: ((u32, u32), FrameRate), first: u64) -> Result<(), String> {
         let files = self.status.hold().files + 1;
         let (size, rate) = format;
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
-        }
+        make_folder(&self.path)?;
         let path = part(&self.path, files);
         let recorder = Recorder::create(&path, &self.settings, size, (rate.num, rate.den))?;
         let mut s = self.status.hold();
@@ -241,6 +291,37 @@ impl Writer {
             return Ok(());
         }
         finished
+    }
+}
+
+fn make_folder(path: &Path) -> Result<(), String> {
+    let Some(dir) = path.parent() else { return Ok(()) };
+    std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))
+}
+
+/// Une source sans image.
+fn write_sound(path: &Path, status: &Mutex<RecordingStatus>, rx: Receiver<Vec<Frame>>, opening: Opening) {
+    let write = || {
+        make_folder(path)?;
+        let mut file = WaveWriter::create(&part(path, 1))?;
+        {
+            let mut s = status.hold();
+            (s.files, s.encoder) = (1, "WAV".into());
+            if s.state == RecordingState::Starting {
+                s.state = RecordingState::Running;
+            }
+        }
+        drop(opening);
+        for block in rx {
+            file.push(&block)?;
+            let mut s = status.hold();
+            (s.seconds, s.bytes) = (file.seconds(), file.bytes());
+        }
+        file.finish()
+    };
+    if let Err(e) = write() {
+        log::error!("enregistrement {} : {e}", path.display());
+        status.hold().state = RecordingState::Failed(e);
     }
 }
 

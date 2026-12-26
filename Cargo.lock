@@ -3378,7 +3378,7 @@ dependencies = [
 
 [[package]]
 name = "real-live"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "crash-handler",
  "crossbeam-channel",
@@ -3519,14 +3519,14 @@ dependencies = [
 
 [[package]]
 name = "rl-aja"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "rl-audio"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "cpal",
  "log",
@@ -3536,14 +3536,14 @@ dependencies = [
 
 [[package]]
 name = "rl-core"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "rl-engine"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -3559,7 +3559,7 @@ dependencies = [
 
 [[package]]
 name = "rl-gpu"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "bytemuck",
  "log",
@@ -3571,7 +3571,7 @@ dependencies = [
 
 [[package]]
 name = "rl-media"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "base64",
  "ffmpeg-next",
@@ -3592,7 +3592,7 @@ dependencies = [
 
 [[package]]
 name = "rl-update"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "flate2",
  "log",

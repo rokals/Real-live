@@ -194,8 +194,7 @@ impl App {
         let recording = show.recording && at_once;
         self.later = Some(show.apply(&self.engine, &mut self.session));
         if recording {
-            let (format, view) = (self.settings.format, self.session.view);
-            self.recorder.start(&self.engine, format, view, &self.settings.record);
+            self.recorder.start(&self.engine, self.settings.format, &self.session, &self.settings.record);
         }
     }
 
@@ -731,7 +730,7 @@ impl App {
         self.outputs.panel(&ctx, &mut self.session, &snap);
         self.outputs.update(&ctx, frame, &self.engine, &mut self.session);
         let record = &mut self.settings.record;
-        self.recorder.window(&ctx, &self.engine, &self.session, &snap, &self.files, record);
+        self.recorder.window(&ctx, &self.engine, &mut self.session, &snap, &self.files, record);
         let stream = &mut self.settings.stream;
         self.streams.window(&ctx, &self.engine, &self.session, &snap, stream);
         self.console.window(&ctx, &self.engine, &mut self.session, &snap);
