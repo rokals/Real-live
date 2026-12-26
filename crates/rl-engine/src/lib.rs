@@ -2,6 +2,7 @@
 //! une interface lente ou figée ne ralentit jamais le programme.
 
 mod engine;
+mod feed;
 mod input;
 mod mixer;
 mod model;
@@ -10,6 +11,7 @@ mod pressure;
 mod recording;
 mod sender;
 mod sound;
+mod streaming;
 mod transition;
 
 pub use engine::{Command, DEFAULT_BUDGET, Engine, Snapshot, Stats, Viewer};
@@ -26,3 +28,4 @@ pub use rl_media::{
 };
 pub use sender::{Sending, SendingStatus};
 pub use sound::SpeakerStatus;
+pub use streaming::{Streaming, StreamingStatus};

@@ -53,7 +53,7 @@ Avant l'audio : le son devra savoir quel programme il suit.
 - [x] **0.5.3** Égaliseur, compresseur, porte, limiteur, retard
 - [x] **0.5.4** Inspecteur des entrées, fenêtre « + Entrée », niveaux en LUFS
 - [x] **0.5.5** Enregistrement de chaque programme (encodeurs matériels)
-- [ ] **0.5.6** Stream RTMP et SRT, reconnexion automatique
+- [x] **0.5.6** Stream RTMP et SRT, reconnexion automatique
 - [ ] **0.5.7** Enregistrement ISO de chaque source, audio et vidéo
 
 ## Phase 6 — Titrage et direct (0.6.x)

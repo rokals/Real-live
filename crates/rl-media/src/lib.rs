@@ -1,6 +1,7 @@
 //! Lecture de fichiers vidéo avec FFmpeg.
 
 mod aja;
+mod broadcast;
 mod camera;
 mod capture;
 mod convert;
@@ -14,11 +15,15 @@ mod live;
 mod ndi;
 mod output;
 mod player;
+mod program;
 mod record;
 mod screen;
 mod sound;
 mod web;
 
+pub use broadcast::{
+    Address, Broadcast, Link, LinkState, LinkStatus, STREAM_SOUND_BITS, StreamSettings, farewell,
+};
 pub use capture::{CaptureDevice, CaptureMode, CaptureSpec, Driver, channels, devices, microphones, modes};
 pub use encode::{Codec, Encoder, Maker, encoders, nvidia_outdated};
 pub use frame::{VideoFrame, test_card};

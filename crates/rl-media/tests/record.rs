@@ -57,7 +57,7 @@ fn picture_and_sound_stay_together() {
                 late.clear();
             }
         }
-        assert_eq!((r.lost, r.seconds()), (3, 3.0));
+        assert_eq!((r.lost(), r.seconds()), (3, 3.0));
         r.finish().unwrap();
         let Some((light, sound)) = contents(&path) else { return eprintln!("ffmpeg absent : test ignoré") };
         assert_eq!(light.len(), 150, "{what}");

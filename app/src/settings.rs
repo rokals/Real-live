@@ -1,7 +1,7 @@
 //! Réglages conservés d'un lancement à l'autre, et panneau de mesures.
 use crate::i18n::t;
-use crate::record::Preferences;
 use crate::theme;
+use crate::{record, stream};
 use eframe::egui::{self, Rect, RichText, Sense, Shape, Stroke, pos2, vec2};
 use rl_engine::{Command, DEFAULT_BUDGET, Engine, Listen, Snapshot, SpeakerConfig, VideoFormat};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,8 @@ pub struct Settings {
     pub inspector_apart: bool,
     /// Cartes son : elles dépendent de la machine, pas du projet.
     pub speakers: Vec<SpeakerConfig>,
-    pub record: Preferences,
+    pub record: record::Preferences,
+    pub stream: stream::Preferences,
 }
 
 impl Default for Settings {
@@ -42,7 +43,8 @@ impl Default for Settings {
             loudness: -16.0,
             inspector_apart: false,
             speakers: vec![SpeakerConfig { device: None, from: Listen::Monitor }],
-            record: Preferences::default(),
+            record: Default::default(),
+            stream: Default::default(),
         }
     }
 }

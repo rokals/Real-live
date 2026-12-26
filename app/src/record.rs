@@ -140,7 +140,7 @@ pub struct Recorder {
 }
 
 /// « 1:02:03 ».
-fn clock(seconds: f64) -> String {
+pub fn clock(seconds: f64) -> String {
     let s = seconds as u64;
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
@@ -188,12 +188,12 @@ impl Recorder {
         failed || self.is_running(snap) && left.is_some_and(|l| l < SHORT)
     }
 
-    pub fn button(&mut self, ui: &mut egui::Ui, snap: &Snapshot, preferences: &Preferences) {
+    pub fn button(&mut self, ui: &mut egui::Ui, snap: &Snapshot, preferences: &Preferences, time: bool) {
         let running = self.is_running(snap);
         let left = if running { self.left(snap, preferences) } else { None };
         let trouble = self.has_trouble(snap, left);
         let longest = snap.recordings.iter().map(|r| r.seconds).fold(0.0, f64::max);
-        let text = if running { format!("REC {}", clock(longest)) } else { "REC".into() };
+        let text = if running && time { format!("REC {}", clock(longest)) } else { "REC".into() };
         let mut button = egui::Button::selectable(self.open, text);
         if trouble {
             button = button.fill(theme::WARN.gamma_multiply(0.6));

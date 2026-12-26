@@ -7,10 +7,11 @@ use crate::pressure::Pressure;
 use crate::recording::{Recording, RecordingState, RecordingStatus, Recordist};
 use crate::sender::{Outgoing, Sending, SendingStatus};
 use crate::sound::{Sound, SpeakerStatus};
+use crate::streaming::{Streamer, Streaming, StreamingStatus};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use rl_audio::Frame;
 use rl_core::{MemoryBudget, Rolling, Tick, Ticker, VideoFormat};
-use rl_gpu::{Compositor, Draw, Target};
+use rl_gpu::{Compositor, Draw, Fill, Rect, Target};
 use rl_media::Player;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -48,6 +49,9 @@ pub enum Command {
     /// Enregistrements voulus : un fichier absent de la liste est refermé, un
     /// nouveau démarre, les autres continuent.
     Record(Vec<Recording>),
+    /// Streams voulus. Ajouter ou retirer une destination n'interrompt pas les
+    /// autres.
+    Stream(Vec<Streaming>),
     /// Vignettes plus grandes et plus fluides, pour un multiview.
     Monitoring(bool),
     SetFormat(VideoFormat),
@@ -101,6 +105,7 @@ pub struct Snapshot {
     pub feeds: Vec<(InputId, Target)>,
     pub sending: Vec<SendingStatus>,
     pub recordings: Vec<RecordingStatus>,
+    pub streams: Vec<StreamingStatus>,
     pub speakers: Vec<SpeakerStatus>,
     pub inputs: Vec<InputInfo>,
     pub stats: Stats,
@@ -217,6 +222,9 @@ struct Worker {
     recordings: Vec<Recordist>,
     /// Fichiers qui se referment.
     closing: Vec<Recordist>,
+    streams: Vec<Streamer>,
+    /// Encodages de stream qui se terminent.
+    ending: Vec<JoinHandle<()>>,
     sound: Sound,
     /// Image des sorties sans source.
     black: Target,
@@ -253,6 +261,8 @@ impl Worker {
             sending: Vec::new(),
             recordings: Vec::new(),
             closing: Vec::new(),
+            streams: Vec::new(),
+            ending: Vec::new(),
             sound: Sound::default(),
             black,
             monitoring: false,
@@ -282,9 +292,12 @@ impl Worker {
                         // Les images en route retiendraient leurs sorties ouvertes.
                         self.sending.clear();
                         self.record(Vec::new());
+                        self.stream(Vec::new());
                         let _ = self.comp.device().poll(wgpu::PollType::wait_indefinitely());
                         // On ne part pas avant que les fichiers soient refermés.
                         self.closing.iter_mut().for_each(Recordist::join);
+                        self.ending.drain(..).for_each(|t| _ = t.join());
+                        rl_media::farewell();
                         return;
                     }
                 }
@@ -302,6 +315,10 @@ impl Worker {
             for r in &mut self.recordings {
                 let block = Sound::of(r.config.route, &self.inputs, &self.mixes);
                 r.listen(block, tick.skipped + 1);
+            }
+            for s in &mut self.streams {
+                let block = Sound::of(s.config.route, &self.inputs, &self.mixes);
+                s.listen(block, tick.skipped + 1);
             }
             if self.comp.ready() {
                 self.render(tick);
@@ -409,6 +426,10 @@ impl Worker {
                 self.record(list);
                 self.update_feeds();
             }
+            Command::Stream(list) => {
+                self.stream(list);
+                self.update_feeds();
+            }
             Command::Monitoring(on) if on != self.monitoring => {
                 self.monitoring = on;
                 let (w, h) = self.thumb_size();
@@ -423,6 +444,7 @@ impl Worker {
                 self.ticker = Ticker::new(format.rate);
                 self.format = format;
                 self.sound.restart();
+                self.streams.iter_mut().for_each(|s| s.resize(&self.comp, format));
                 self.mixes.iter_mut().for_each(|m| m.resize(&self.comp, format));
                 self.feeds.clear();
                 self.black = self.comp.create_target(format.width, format.height);
@@ -479,6 +501,19 @@ impl Worker {
         }
     }
 
+    fn stream(&mut self, list: Vec<Streaming>) {
+        let mut old = std::mem::take(&mut self.streams);
+        for config in list {
+            let same = old.iter_mut().position(|o| o.accept(&config));
+            self.streams.push(match same {
+                Some(n) => old.remove(n),
+                None => Streamer::new(config, &self.comp, self.format),
+            });
+        }
+        self.ending.retain(|t| !t.is_finished());
+        self.ending.extend(old.into_iter().filter_map(Streamer::stop));
+    }
+
     fn input(&mut self, id: InputId) -> Option<&mut Input> {
         self.inputs.iter_mut().find(|i| i.id == id)
     }
@@ -500,8 +535,10 @@ impl Worker {
     fn update_feeds(&mut self) {
         let routed = |r: &Route| matches!(r, Route::Program(1) | Route::Preview(1));
         let sent = self.sending.iter().map(|s| s.config.route);
+        let streamed = self.streams.iter().map(|s| s.config.route);
         let recorded = self.recordings.iter().map(|r| r.config.route);
-        let routes: Vec<_> = self.routes.iter().copied().chain(sent).chain(recorded).collect();
+        let routes: Vec<_> =
+            self.routes.iter().copied().chain(sent).chain(recorded).chain(streamed).collect();
         let second = self.dual || routes.iter().any(routed);
         self.mixes[1].enable(&self.comp, self.format, second);
         let mut feeds = Vec::new();
@@ -595,7 +632,6 @@ impl Worker {
                 passes.push((&input.thumb, scene(inputs, Some(input.id), 16.0 / 9.0, seconds)));
             }
         }
-        self.comp.render(&passes);
         let shown = |route| {
             let target = match route {
                 Route::Program(n) => self.mixes.get(n).map(Mixer::program_target),
@@ -605,11 +641,20 @@ impl Worker {
             };
             target.unwrap_or(&self.black)
         };
+        for s in &self.streams {
+            if let Some(small) = &s.scaled {
+                passes.push((small, vec![Draw::new(Fill::Target(shown(s.config.route)), Rect::FULL)]));
+            }
+        }
+        self.comp.render(&passes);
         for s in &mut self.sending {
             s.push(&self.comp, shown(s.config.route), self.format.rate);
         }
         for r in &mut self.recordings {
             r.push(&self.comp, shown(r.config.route), self.format.rate);
+        }
+        for s in &mut self.streams {
+            s.push(&self.comp, shown(s.config.route), self.format.rate);
         }
     }
 
@@ -627,6 +672,7 @@ impl Worker {
                     .filter(|(s, c)| !c.finished() || matches!(s.state, RecordingState::Failed(_)));
                 self.recordings.iter().map(Recordist::status).chain(closing.map(|c| c.0)).collect()
             },
+            streams: self.streams.iter().map(Streamer::status).collect(),
             speakers: self.sound.status(),
             inputs: self.inputs.iter().map(Input::info).collect(),
             stats: self.stats,

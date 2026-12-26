@@ -14,14 +14,17 @@ use crate::project::Project;
 use crate::record::Recorder;
 use crate::session::{Session, View};
 use crate::settings::{Panel, Settings};
+use crate::stream::Streams;
 use crate::textures::Textures;
 use crate::{theme, update::Updater};
 use eframe::egui::{self, Align, Key, Layout, RichText};
 use rl_engine::{Command, Engine, Mix, Playlist, Snapshot, SourceSpec, VideoFormat};
 use std::path::PathBuf;
 
-/// Largeur sous laquelle la barre du haut se serre.
-const NARROW: f32 = 1150.0;
+/// Largeurs sous lesquelles la barre du haut se serre : les vues passent dans
+/// une liste, puis le nom et les chronomètres s'effacent.
+const NARROW: f32 = 1360.0;
+const TIGHT: f32 = 1150.0;
 
 /// Action qui abandonnerait la session en cours : à confirmer d'abord.
 #[derive(Clone, PartialEq)]
@@ -49,6 +52,7 @@ pub struct App {
     outputs: Outputs,
     console: Console,
     recorder: Recorder,
+    streams: Streams,
     /// Fichier du projet ouvert, et son contenu tel qu'enregistré.
     path: Option<PathBuf>,
     saved: Project,
@@ -124,6 +128,7 @@ impl App {
             multiview: false,
             console: Console::default(),
             recorder: Recorder::default(),
+            streams: Streams::default(),
             path: None,
             saved,
             asking: None,
@@ -139,8 +144,12 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("REAL-LIVE").strong().size(15.0));
-            ui.separator();
+            let width = ui.ctx().content_rect().width();
+            let clocks = width > TIGHT;
+            if clocks {
+                ui.label(RichText::new("REAL-LIVE").strong().size(15.0));
+                ui.separator();
+            }
             self.file_menu(ui, snap);
             let format = &mut self.settings.format;
             egui::ComboBox::from_id_salt("format")
@@ -176,7 +185,7 @@ impl App {
                 }
             };
             // Les trois côte à côte mangeraient les boutons de droite.
-            if ui.ctx().content_rect().width() > NARROW {
+            if width > NARROW {
                 choices(ui, &mut view);
             } else {
                 let label = views.iter().find(|v| v.0 == view).map_or("", |v| v.1);
@@ -212,7 +221,8 @@ impl App {
                     self.inspector.toggle(snap.mixes[self.session.active].preview);
                 }
                 self.outputs.button(ui, &self.session);
-                self.recorder.button(ui, snap, &self.settings.record);
+                self.streams.button(ui, snap, clocks);
+                self.recorder.button(ui, snap, &self.settings.record, clocks);
                 // Petite fenêtre : les mesures restent dans les réglages.
                 let room = ui.available_width();
                 if room > 150.0 {
@@ -358,6 +368,10 @@ impl App {
                 });
                 ui.colored_label(theme::WARN, t("L'antenne sera coupée.", "The program output will stop."));
                 let stops = matches!(what, Leave::Quit | Leave::Restart);
+                if stops && self.streams.is_running() {
+                    let text = t("Le stream s'arrêtera.", "The stream will stop.");
+                    ui.colored_label(theme::WARN, text);
+                }
                 if stops && self.recorder.is_running(snap) {
                     let text = t(
                         "L'enregistrement s'arrêtera ; ce qui est déjà enregistré est gardé.",
@@ -594,6 +608,8 @@ impl eframe::App for App {
         self.outputs.update(&ctx, frame, &self.engine, &mut self.session);
         let record = &mut self.settings.record;
         self.recorder.window(&ctx, &self.engine, &self.session, &snap, &self.files, record);
+        let stream = &mut self.settings.stream;
+        self.streams.window(&ctx, &self.engine, &self.session, &snap, stream);
         self.console.window(&ctx, &self.engine, &mut self.session, &snap);
         self.capture.show(&ctx, &self.engine, &mut self.session);
         self.levels.update(&ctx, &self.engine, &mut self.session);

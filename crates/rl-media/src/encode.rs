@@ -99,6 +99,8 @@ pub struct Wanted {
     /// Images par seconde, en fraction.
     pub rate: (u32, u32),
     pub bits_per_second: u64,
+    /// Débit constant, sans pointes : pour le réseau.
+    pub live: bool,
 }
 
 /// Encodeurs qui marchent vraiment ici. Le premier appel les essaie un par un :
@@ -116,6 +118,7 @@ pub fn encoders() -> &'static [Encoder] {
                     height: 720,
                     rate: (50, 1),
                     bits_per_second: 8_000_000,
+                    live: false,
                 };
                 match VideoEncoder::open(&wanted).and_then(|mut e| e.trial()) {
                     Ok(()) => list.push(Encoder { codec, maker }),
@@ -181,9 +184,12 @@ impl VideoEncoder {
         video.set_frame_rate(Some(rate));
         video.set_aspect_ratio((1, 1));
         video.set_bit_rate(w.bits_per_second as usize);
-        video.set_max_bit_rate(w.bits_per_second as usize * 3 / 2);
-        // Une image complète par seconde : on se déplace vite dans le fichier.
-        video.set_gop((w.rate.0 as f64 / w.rate.1.max(1) as f64).round().max(1.0) as u32);
+        let peak = if w.live { w.bits_per_second } else { w.bits_per_second * 3 / 2 };
+        video.set_max_bit_rate(peak as usize);
+        // Une image complète par seconde : on se déplace vite dans un fichier. Les
+        // plateformes de stream en veulent une toutes les deux secondes.
+        let second = (w.rate.0 as f64 / w.rate.1.max(1) as f64).round().max(1.0) as u32;
+        video.set_gop(if w.live { second * 2 } else { second });
         // Des images dans l'ordre : le fichier démarre à zéro sans correction, que
         // certains logiciels de montage ignorent.
         video.set_max_b_frames(0);
@@ -196,7 +202,8 @@ impl VideoEncoder {
             (*c).color_primaries = ffi::AVColorPrimaries::AVCOL_PRI_BT709;
             (*c).color_trc = ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
             (*c).chroma_sample_location = ffi::AVChromaLocation::AVCHROMA_LOC_LEFT;
-            (*c).rc_buffer_size = (w.bits_per_second * 2).min(c_int::MAX as u64) as c_int;
+            let buffer = if w.live { w.bits_per_second } else { w.bits_per_second * 2 };
+            (*c).rc_buffer_size = buffer.min(c_int::MAX as u64) as c_int;
             if maker == Maker::Software {
                 // L'image est partagée en tranches, une par fil.
                 let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -213,6 +220,10 @@ impl VideoEncoder {
             _ => &[("rc_mode", "bitrate"), ("profile", "high")],
         };
         options.iter().for_each(|(k, v)| o.set(k, v));
+        // Intel le comprend au débit maximal, égal au débit visé.
+        if w.live && matches!(maker, Maker::Nvidia | Maker::Amd) {
+            o.set("rc", "cbr");
+        }
         let encoder = video.open_as_with(codec, o)?;
         Ok(Self { encoder, name, maker, pixel, size: (w.width, w.height) })
     }

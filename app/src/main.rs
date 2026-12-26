@@ -22,6 +22,7 @@ mod project;
 mod record;
 mod session;
 mod settings;
+mod stream;
 mod textures;
 mod theme;
 mod update;

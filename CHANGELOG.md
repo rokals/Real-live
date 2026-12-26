@@ -1,5 +1,17 @@
 # Journal des versions
 
+## 0.5.6
+
+Stream.
+
+- Bouton STREAM : YouTube, Twitch, Facebook, un autre serveur RTMP ou RTMPS, ou SRT
+- Jusqu'à six destinations à la fois, chacune lancée et arrêtée d'un clic ; un programme n'est encodé qu'une fois, quel que soit leur nombre
+- Reconnexion automatique, sans limite d'essais : une plateforme qui coupe ne gêne ni les autres, ni l'antenne
+- En double réal, chaque destination choisit son programme
+- Image envoyée en 1080p, 720p ou 480p même si le programme est plus grand, débit au choix
+- SRT en appel ou en attente, avec mot de passe et réserve de latence
+- Les clés restent sur la machine : ni dans les projets, ni dans le journal
+
 ## 0.5.5
 
 Enregistrement.

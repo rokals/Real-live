@@ -1,18 +1,17 @@
 //! Enregistrements : un fil par fichier. Rien ne se perd entre l'image et le
 //! son : une image manquante est remplacée par la précédente.
+use crate::feed::{Feed, Shot};
 use crate::model::Route;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use rl_audio::Frame;
 use rl_core::{FrameRate, VideoFormat};
-use rl_gpu::{Compositor, Picture, Readback, Target, nv12_size};
+use rl_gpu::{Compositor, Target, nv12_size};
 use rl_media::{DISK_FULL, RecordSettings, Recorder};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Images en attente au plus : de quoi absorber une hésitation du disque.
-const WAITING: usize = 10;
 /// Après une panne, on rouvre un fichier ; trop de pannes d'affilée, on renonce.
 const TRIES: u32 = 3;
 const CALM: Duration = Duration::from_secs(10);
@@ -50,22 +49,11 @@ pub struct RecordingStatus {
     pub encoder: String,
 }
 
-struct Shot {
-    picture: Picture,
-    /// Images écoulées depuis le début, manquantes comprises.
-    index: u64,
-    rate: FrameRate,
-    sound: Vec<Frame>,
-}
-
 pub(crate) struct Recordist {
     pub config: Recording,
-    readback: Readback,
+    feed: Feed,
     /// Fermé à l'arrêt.
     tx: Option<Sender<Shot>>,
-    /// Son depuis la dernière image partie vers la mémoire.
-    carry: Vec<Frame>,
-    index: u64,
     status: Arc<Mutex<RecordingStatus>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -98,15 +86,7 @@ impl Recordist {
             .spawn(move || writer.run(rx, format))
             .map_err(|e| status.lock().unwrap().state = RecordingState::Failed(e.to_string()))
             .ok();
-        Self {
-            config,
-            readback: Readback::new(WAITING),
-            tx: Some(tx),
-            carry: Vec::new(),
-            index: 0,
-            status,
-            thread,
-        }
+        Self { config, feed: Feed::default(), tx: Some(tx), status, thread }
     }
 
     fn running(&self) -> bool {
@@ -116,23 +96,13 @@ impl Recordist {
     /// Le temps passe : `elapsed` images, et leur son.
     pub fn listen(&mut self, block: &[Frame], elapsed: u64) {
         if self.running() {
-            self.carry.extend(block);
-            self.index += elapsed;
+            self.feed.listen(block, elapsed);
         }
     }
 
     pub fn push(&mut self, comp: &Compositor, target: &Target, rate: FrameRate) {
-        let Some(tx) = self.tx.clone().filter(|_| self.index > 0 && self.running()) else { return };
-        let (index, sound) = (self.index - 1, Arc::new(Mutex::new(std::mem::take(&mut self.carry))));
-        let taken = sound.clone();
-        let sent = self.readback.copy_nv12(comp, target, move |picture| {
-            let sound = std::mem::take(&mut *taken.lock().unwrap());
-            let _ = tx.send(Shot { picture, index, rate, sound });
-        });
-        if !sent {
-            // Rien n'est parti : ce son ira avec l'image suivante.
-            self.carry = std::mem::take(&mut *sound.lock().unwrap());
-        }
+        let Some(tx) = self.tx.clone().filter(|_| self.running()) else { return };
+        self.feed.push(comp, target, rate, move |shot| _ = tx.send(shot));
     }
 
     /// Plus rien n'entre ; le fil écrit ce qui reste et referme le fichier.
@@ -253,7 +223,7 @@ impl Writer {
         let mut s = self.status.lock().unwrap();
         s.seconds = self.before.seconds + r.seconds();
         s.bytes = self.before.bytes + r.bytes();
-        s.lost = self.before.lost + r.lost;
+        s.lost = self.before.lost + r.lost();
         Ok(())
     }
 
@@ -261,7 +231,7 @@ impl Writer {
         let Some(f) = self.file.take() else { return Ok(()) };
         self.before.seconds += f.recorder.seconds();
         self.before.bytes += f.recorder.bytes();
-        self.before.lost += f.recorder.lost;
+        self.before.lost += f.recorder.lost();
         let empty = (f.recorder.seconds() == 0.0).then(|| f.recorder.path().to_path_buf());
         let finished = f.recorder.finish();
         // Arrêté avant la première image : pas de fichier vide.
