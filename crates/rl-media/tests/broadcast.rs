@@ -2,10 +2,14 @@
 use rl_media::*;
 use std::path::Path;
 use std::process::{Child, Command};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const SIZE: (u32, u32) = (320, 180);
 const BLOCK: usize = 960;
+
+/// Voir `streaming.rs` dans `rl-engine`.
+static ALONE: Mutex<()> = Mutex::new(());
 
 struct Server(Child);
 
@@ -116,6 +120,7 @@ fn check(path: &Path, images: usize) {
 
 #[test]
 fn a_lost_platform_comes_back_without_disturbing_the_other() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let dir = tempfile::tempdir().unwrap();
     let file = |n: &str| dir.path().join(n);
@@ -151,6 +156,7 @@ fn a_lost_platform_comes_back_without_disturbing_the_other() {
 
 #[test]
 fn srt_calls_or_waits() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let dir = tempfile::tempdir().unwrap();
     let file = |n: &str| dir.path().join(n);
@@ -180,6 +186,7 @@ fn srt_calls_or_waits() {
 /// Un serveur qui accepte l'appel puis ne dit plus rien.
 #[test]
 fn a_silent_server_is_given_up() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let _silent = std::net::TcpListener::bind("127.0.0.1:23485").unwrap();
     let mut show = Show::new(&[Address::rtmp(1, "rtmp://127.0.0.1:23485/live", "cle")]);
