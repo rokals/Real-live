@@ -53,6 +53,8 @@ pub enum Choice {
     Save(PathBuf),
     /// Sélecteur d'enregistrement refermé sans rien choisir.
     SaveCancelled,
+    /// Dossier des enregistrements.
+    Folder(PathBuf),
 }
 
 pub struct Files {
@@ -109,6 +111,14 @@ impl Files {
         self.run(ctx, move |tx| {
             if let Some(f) = rfd::FileDialog::new().pick_file() {
                 let _ = tx.send(Choice::Replace(id, f));
+            }
+        });
+    }
+
+    pub fn folder(&self, ctx: &egui::Context) {
+        self.run(ctx, |tx| {
+            if let Some(f) = rfd::FileDialog::new().pick_folder() {
+                let _ = tx.send(Choice::Folder(f));
             }
         });
     }

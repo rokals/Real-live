@@ -192,3 +192,31 @@ fn a_target_can_feed_another_pass() {
     let px = read_rgba(&g.device, &g.queue, &b);
     assert_eq!((&px[..4], &px[60..64]), (&[0, 255, 0, 255][..], &[0, 0, 0, 255][..]));
 }
+
+/// Les valeurs officielles du BT.709 en plage réduite, et la bonne disposition.
+#[test]
+fn encoders_get_exact_nv12() {
+    let Some(mut g) = gpu() else { return };
+    let target = g.comp.create_target(64, 32);
+    // Rouge à gauche, bleu à droite.
+    let half = |fill, x| Draw::new(fill, Rect { x, y: 0.0, w: 0.5, h: 1.0 });
+    let draws = vec![half(color(1.0, 0.0, 0.0), 0.0), half(color(0.0, 0.0, 1.0), 0.5)];
+    g.comp.render(&[(&target, draws)]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut readback = rl_gpu::Readback::new(2);
+    assert!(readback.copy_nv12(&g.comp, &target, move |p| tx.send(p).unwrap()));
+    g.comp.device().poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let p = rx.recv().unwrap();
+    assert_eq!((p.width, p.height, p.stride), (64, 32, 64));
+    p.read(|d| {
+        assert_eq!(d.len(), 64 * 48);
+        for y in [0, 31] {
+            near([d[y * 64], d[y * 64 + 30], d[y * 64 + 63]], [63, 63, 32]);
+        }
+        for y in [32, 47] {
+            near([d[y * 64], d[y * 64 + 1], 0], [102, 240, 0]);
+            near([d[y * 64 + 62], d[y * 64 + 63], 0], [240, 118, 0]);
+        }
+    })
+    .unwrap();
+}

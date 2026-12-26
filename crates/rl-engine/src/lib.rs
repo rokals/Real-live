@@ -7,6 +7,7 @@ mod mixer;
 mod model;
 mod playlist;
 mod pressure;
+mod recording;
 mod sender;
 mod sound;
 mod transition;
@@ -16,6 +17,7 @@ pub use input::InputInfo;
 pub use mixer::{Mix, MixInfo};
 pub use model::*;
 pub use playlist::ListStatus;
+pub use recording::{Recording, RecordingState, RecordingStatus};
 pub use rl_audio::{self as audio, Level, SpeakerState};
 pub use rl_core::{FrameRate, VideoFormat};
 pub use rl_media::{

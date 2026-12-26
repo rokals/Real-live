@@ -52,7 +52,7 @@ Avant l'audio : le son devra savoir quel programme il suit.
 - [x] **0.5.2** Masters, solo, muet, plusieurs écoutes, son dans les sorties NDI et cartes
 - [x] **0.5.3** Égaliseur, compresseur, porte, limiteur, retard
 - [x] **0.5.4** Inspecteur des entrées, fenêtre « + Entrée », niveaux en LUFS
-- [ ] **0.5.5** Enregistrement de chaque programme (encodeurs matériels)
+- [x] **0.5.5** Enregistrement de chaque programme (encodeurs matériels)
 - [ ] **0.5.6** Stream RTMP et SRT, reconnexion automatique
 - [ ] **0.5.7** Enregistrement ISO de chaque source, audio et vidéo
 

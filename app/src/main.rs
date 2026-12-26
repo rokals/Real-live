@@ -5,6 +5,7 @@ mod app;
 mod capture;
 mod console;
 mod details;
+mod disk;
 mod effects;
 mod files;
 mod i18n;
@@ -18,6 +19,7 @@ mod multiview;
 mod outputs;
 mod overlays;
 mod project;
+mod record;
 mod session;
 mod settings;
 mod textures;
@@ -32,7 +34,7 @@ fn main() -> eframe::Result {
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_app_id(APP_ID)
         .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([800.0, 520.0])
+        .with_min_inner_size([960.0, 520.0])
         .with_drag_and_drop(true);
     if let Some(icon) = icon {
         viewport = viewport.with_icon(icon);

@@ -4,6 +4,7 @@ use crate::model::{InputConfig, InputId, MIXES, Playlist, Route, SourceSpec};
 use crate::model::{Listen, SpeakerConfig};
 use crate::playlist::ListPlayer;
 use crate::pressure::Pressure;
+use crate::recording::{Recording, RecordingState, RecordingStatus, Recordist};
 use crate::sender::{Outgoing, Sending, SendingStatus};
 use crate::sound::{Sound, SpeakerStatus};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
@@ -44,6 +45,9 @@ pub enum Command {
     /// Sorties réseau, cartes et caméra. Celles dont la destination ne change pas
     /// ne sont pas interrompues.
     SetSending(Vec<Sending>),
+    /// Enregistrements voulus : un fichier absent de la liste est refermé, un
+    /// nouveau démarre, les autres continuent.
+    Record(Vec<Recording>),
     /// Vignettes plus grandes et plus fluides, pour un multiview.
     Monitoring(bool),
     SetFormat(VideoFormat),
@@ -96,6 +100,7 @@ pub struct Snapshot {
     /// Entrées envoyées telles quelles vers une sortie.
     pub feeds: Vec<(InputId, Target)>,
     pub sending: Vec<SendingStatus>,
+    pub recordings: Vec<RecordingStatus>,
     pub speakers: Vec<SpeakerStatus>,
     pub inputs: Vec<InputInfo>,
     pub stats: Stats,
@@ -209,6 +214,9 @@ struct Worker {
     routes: Vec<Route>,
     feeds: Vec<(InputId, Target)>,
     sending: Vec<Outgoing>,
+    recordings: Vec<Recordist>,
+    /// Fichiers qui se referment.
+    closing: Vec<Recordist>,
     sound: Sound,
     /// Image des sorties sans source.
     black: Target,
@@ -243,6 +251,8 @@ impl Worker {
             routes: Vec::new(),
             feeds: Vec::new(),
             sending: Vec::new(),
+            recordings: Vec::new(),
+            closing: Vec::new(),
             sound: Sound::default(),
             black,
             monitoring: false,
@@ -271,7 +281,10 @@ impl Worker {
                     Err(TryRecvError::Disconnected) => {
                         // Les images en route retiendraient leurs sorties ouvertes.
                         self.sending.clear();
+                        self.record(Vec::new());
                         let _ = self.comp.device().poll(wgpu::PollType::wait_indefinitely());
+                        // On ne part pas avant que les fichiers soient refermés.
+                        self.closing.iter_mut().for_each(Recordist::join);
                         return;
                     }
                 }
@@ -285,6 +298,10 @@ impl Worker {
             self.sound.run(self.format.rate, tick.skipped + 1, &mut self.inputs, &mut self.mixes);
             for s in &mut self.sending {
                 s.listen(Sound::of(s.config.route, &self.inputs, &self.mixes));
+            }
+            for r in &mut self.recordings {
+                let block = Sound::of(r.config.route, &self.inputs, &self.mixes);
+                r.listen(block, tick.skipped + 1);
             }
             if self.comp.ready() {
                 self.render(tick);
@@ -388,6 +405,10 @@ impl Worker {
                 }
                 self.update_feeds();
             }
+            Command::Record(list) => {
+                self.record(list);
+                self.update_feeds();
+            }
             Command::Monitoring(on) if on != self.monitoring => {
                 self.monitoring = on;
                 let (w, h) = self.thumb_size();
@@ -440,6 +461,24 @@ impl Worker {
         }
     }
 
+    fn record(&mut self, list: Vec<Recording>) {
+        let mut old = std::mem::take(&mut self.recordings);
+        for config in list {
+            let same = old.iter().position(|o| o.config.path == config.path);
+            self.recordings.push(match same {
+                Some(n) => old.remove(n),
+                None => Recordist::new(config, self.format),
+            });
+        }
+        // Un échec reste affiché jusqu'à la commande suivante.
+        self.closing.retain(|c| !c.finished());
+        // Un échec déjà affiché n'a plus rien à refermer.
+        for mut r in old.into_iter().filter(|r| !r.finished()) {
+            r.stop();
+            self.closing.push(r);
+        }
+    }
+
     fn input(&mut self, id: InputId) -> Option<&mut Input> {
         self.inputs.iter_mut().find(|i| i.id == id)
     }
@@ -460,8 +499,9 @@ impl Worker {
     /// leur mémoire dès que plus personne ne les regarde.
     fn update_feeds(&mut self) {
         let routed = |r: &Route| matches!(r, Route::Program(1) | Route::Preview(1));
-        let routes: Vec<_> =
-            self.routes.iter().copied().chain(self.sending.iter().map(|s| s.config.route)).collect();
+        let sent = self.sending.iter().map(|s| s.config.route);
+        let recorded = self.recordings.iter().map(|r| r.config.route);
+        let routes: Vec<_> = self.routes.iter().copied().chain(sent).chain(recorded).collect();
         let second = self.dual || routes.iter().any(routed);
         self.mixes[1].enable(&self.comp, self.format, second);
         let mut feeds = Vec::new();
@@ -556,14 +596,20 @@ impl Worker {
             }
         }
         self.comp.render(&passes);
-        for s in &mut self.sending {
-            let target = match s.config.route {
+        let shown = |route| {
+            let target = match route {
                 Route::Program(n) => self.mixes.get(n).map(Mixer::program_target),
                 Route::Preview(n) => self.mixes.get(n).map(Mixer::preview_target),
                 Route::Input(id) => self.feeds.iter().find(|f| f.0 == id).map(|f| &f.1),
                 Route::Black => None,
             };
-            s.push(&self.comp, target.unwrap_or(&self.black), self.format.rate);
+            target.unwrap_or(&self.black)
+        };
+        for s in &mut self.sending {
+            s.push(&self.comp, shown(s.config.route), self.format.rate);
+        }
+        for r in &mut self.recordings {
+            r.push(&self.comp, shown(r.config.route), self.format.rate);
         }
     }
 
@@ -573,6 +619,14 @@ impl Worker {
             mixes: std::array::from_fn(|n| self.mixes[n].info()),
             feeds: self.feeds.clone(),
             sending: self.sending.iter().map(Outgoing::status).collect(),
+            recordings: {
+                let closing = self.closing.iter().map(Recordist::status);
+                // Refermé sans accroc : plus rien à en dire.
+                let closing = closing
+                    .zip(&self.closing)
+                    .filter(|(s, c)| !c.finished() || matches!(s.state, RecordingState::Failed(_)));
+                self.recordings.iter().map(Recordist::status).chain(closing.map(|c| c.0)).collect()
+            },
             speakers: self.sound.status(),
             inputs: self.inputs.iter().map(Input::info).collect(),
             stats: self.stats,

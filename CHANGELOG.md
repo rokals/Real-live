@@ -1,5 +1,16 @@
 # Journal des versions
 
+## 0.5.5
+
+Enregistrement.
+
+- Bouton REC : le programme, ou les deux, chacun dans son fichier, image et son
+- Encodé par la carte graphique, NVIDIA, AMD ou Intel, en H.264, HEVC ou AV1 ; sans carte adaptée, le processeur prend le relais en H.264
+- MP4 ou MKV, qualité au choix, dossier au choix, place restante sur le disque
+- Un logiciel ou un ordinateur qui s'arrête en plein direct ne fait perdre que les dernières secondes : le fichier reste lisible
+- Une image que la machine n'a pas eu le temps d'encoder est remplacée par la précédente : le son reste calé
+- Barre du haut resserrée sur les petites fenêtres
+
 ## 0.5.4
 
 Réglages des entrées.

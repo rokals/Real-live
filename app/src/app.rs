@@ -11,6 +11,7 @@ use crate::mixer::Mixer;
 use crate::multiview;
 use crate::outputs::{Outputs, Windows};
 use crate::project::Project;
+use crate::record::Recorder;
 use crate::session::{Session, View};
 use crate::settings::{Panel, Settings};
 use crate::textures::Textures;
@@ -18,6 +19,9 @@ use crate::{theme, update::Updater};
 use eframe::egui::{self, Align, Key, Layout, RichText};
 use rl_engine::{Command, Engine, Mix, Playlist, Snapshot, SourceSpec, VideoFormat};
 use std::path::PathBuf;
+
+/// Largeur sous laquelle la barre du haut se serre.
+const NARROW: f32 = 1150.0;
 
 /// Action qui abandonnerait la session en cours : à confirmer d'abord.
 #[derive(Clone, PartialEq)]
@@ -44,6 +48,7 @@ pub struct App {
     multiview: bool,
     outputs: Outputs,
     console: Console,
+    recorder: Recorder,
     /// Fichier du projet ouvert, et son contenu tel qu'enregistré.
     path: Option<PathBuf>,
     saved: Project,
@@ -118,6 +123,7 @@ impl App {
             capture: CaptureDialog::default(),
             multiview: false,
             console: Console::default(),
+            recorder: Recorder::default(),
             path: None,
             saved,
             asking: None,
@@ -148,7 +154,7 @@ impl App {
                 .on_hover_text(t("Format du programme", "Program format"));
             let mut view = self.session.view;
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (v, label, hint) in [
+            let views = [
                 (
                     View::Single,
                     "PVW · PGM",
@@ -163,8 +169,21 @@ impl App {
                     ),
                 ),
                 (View::Full, "PVW · PGM 1 · PGM 2", t("Deux réals avec aperçu", "Two mixes with preview")),
-            ] {
-                ui.selectable_value(&mut view, v, label).on_hover_text(hint);
+            ];
+            let choices = |ui: &mut egui::Ui, view: &mut View| {
+                for (v, label, hint) in views {
+                    ui.selectable_value(view, v, label).on_hover_text(hint);
+                }
+            };
+            // Les trois côte à côte mangeraient les boutons de droite.
+            if ui.ctx().content_rect().width() > NARROW {
+                choices(ui, &mut view);
+            } else {
+                let label = views.iter().find(|v| v.0 == view).map_or("", |v| v.1);
+                egui::ComboBox::from_id_salt("view")
+                    .width(170.0)
+                    .selected_text(label)
+                    .show_ui(ui, |ui| choices(ui, &mut view));
             }
             if view != self.session.view {
                 self.session.set_view(&self.engine, view);
@@ -193,6 +212,7 @@ impl App {
                     self.inspector.toggle(snap.mixes[self.session.active].preview);
                 }
                 self.outputs.button(ui, &self.session);
+                self.recorder.button(ui, snap, &self.settings.record);
                 // Petite fenêtre : les mesures restent dans les réglages.
                 let room = ui.available_width();
                 if room > 150.0 {
@@ -337,12 +357,23 @@ impl App {
                     Leave::Restart => t("Redémarrer Real-Live", "Restart Real-Live"),
                 });
                 ui.colored_label(theme::WARN, t("L'antenne sera coupée.", "The program output will stop."));
+                let stops = matches!(what, Leave::Quit | Leave::Restart);
+                if stops && self.recorder.is_running(snap) {
+                    let text = t(
+                        "L'enregistrement s'arrêtera ; ce qui est déjà enregistré est gardé.",
+                        "Recording will stop; what is already recorded is kept.",
+                    );
+                    ui.colored_label(theme::WARN, text);
+                }
                 if dirty {
-                    ui.label(t("Des changements ne sont pas enregistrés.", "Some changes are not saved."));
+                    ui.label(t(
+                        "Des changements du projet ne sont pas enregistrés.",
+                        "Some project changes are not saved.",
+                    ));
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if dirty && ui.button(t("Enregistrer d'abord", "Save first")).clicked() {
+                    if dirty && ui.button(t("Enregistrer le projet", "Save the project")).clicked() {
                         self.asking = None;
                         self.after_save = Some(what.clone());
                         self.save_project(ui.ctx(), snap);
@@ -482,6 +513,7 @@ impl eframe::App for App {
                 Choice::Save(p) => self.save_to(p, &snap),
                 // Ne pas quitter plus tard, au prochain enregistrement.
                 Choice::SaveCancelled => self.after_save = None,
+                Choice::Folder(p) => self.settings.record.set_folder(p),
             }
         }
         egui::Panel::top("top").show(ui, |ui| {
@@ -560,6 +592,8 @@ impl eframe::App for App {
         }
         self.outputs.panel(&ctx, &mut self.session, &snap);
         self.outputs.update(&ctx, frame, &self.engine, &mut self.session);
+        let record = &mut self.settings.record;
+        self.recorder.window(&ctx, &self.engine, &self.session, &snap, &self.files, record);
         self.console.window(&ctx, &self.engine, &mut self.session, &snap);
         self.capture.show(&ctx, &self.engine, &mut self.session);
         self.levels.update(&ctx, &self.engine, &mut self.session);

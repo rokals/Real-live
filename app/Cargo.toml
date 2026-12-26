@@ -18,6 +18,14 @@ env_logger = { version = "0.11", default-features = false, features = ["humantim
 sys-locale = "0.3"
 memory-stats = "1"
 rfd = "0.18"
+dirs = "7"
+jiff = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile = "3"

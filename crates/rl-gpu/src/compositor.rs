@@ -1,3 +1,4 @@
+use crate::readback::nv12_size;
 use crate::source::{PixelLayout, SourceTexture};
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
@@ -135,6 +136,8 @@ pub struct Compositor {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
+    /// Conversion pour les encodeurs ; absente des très vieilles cartes.
+    nv12: Option<wgpu::ComputePipeline>,
     param_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -219,6 +222,17 @@ impl Compositor {
             multiview_mask: None,
             cache: None,
         });
+        let nv12 = (device.limits().max_compute_workgroups_per_dimension > 0).then(|| {
+            let module = device.create_shader_module(wgpu::include_wgsl!("nv12.wgsl"));
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("NV12"),
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -242,6 +256,7 @@ impl Compositor {
             device,
             queue,
             pipeline,
+            nv12,
             param_layout,
             texture_layout,
             sampler,
@@ -260,6 +275,32 @@ impl Compositor {
 
     pub fn device(&self) -> &wgpu::Device {
         &self.device
+    }
+
+    /// Cette carte sait préparer des images pour un encodeur.
+    pub fn can_encode(&self) -> bool {
+        self.nv12.is_some()
+    }
+
+    /// Convertit une cible en NV12 dans `to`, dont la taille est déjà la bonne.
+    pub(crate) fn pack_nv12(&self, encoder: &mut wgpu::CommandEncoder, target: &Target, to: &wgpu::Buffer) {
+        let Some(pipeline) = &self.nv12 else { return };
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("NV12"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&target.view),
+                },
+                wgpu::BindGroupEntry { binding: 1, resource: to.as_entire_binding() },
+            ],
+        });
+        let (width, height) = nv12_size(target.texture.width(), target.texture.height());
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups((width / 4).div_ceil(8), (height * 3 / 2).div_ceil(8), 1);
     }
 
     pub(crate) fn texture_group(&self, views: [Option<&wgpu::TextureView>; 3]) -> wgpu::BindGroup {

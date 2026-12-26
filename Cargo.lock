@@ -949,6 +949,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "dirs"
+version = "7.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d57d423b3c82e89b9a24ca3091fee61f456a26edbd28d26c65906f4bc1dcd8f"
+dependencies = [
+ "dirs-sys",
+]
+
+[[package]]
+name = "dirs-sys"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab"
+dependencies = [
+ "libc",
+ "option-ext",
+ "redox_users",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1933,10 +1954,12 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -1958,6 +1981,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]
@@ -2756,6 +2794,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "option-ext"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
+
+[[package]]
 name = "orbclient"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3134,11 +3178,14 @@ dependencies = [
 
 [[package]]
 name = "real-live"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "crossbeam-channel",
+ "dirs",
  "eframe",
  "env_logger",
+ "jiff",
+ "libc",
  "log",
  "memory-stats",
  "rfd",
@@ -3150,6 +3197,7 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "tempfile",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 
@@ -3178,6 +3226,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags 2.13.2",
+]
+
+[[package]]
+name = "redox_users"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
+dependencies = [
+ "libredox",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -3259,14 +3317,14 @@ dependencies = [
 
 [[package]]
 name = "rl-aja"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "rl-audio"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "cpal",
  "log",
@@ -3275,14 +3333,14 @@ dependencies = [
 
 [[package]]
 name = "rl-core"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "rl-engine"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -3298,7 +3356,7 @@ dependencies = [
 
 [[package]]
 name = "rl-gpu"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "bytemuck",
  "log",
@@ -3308,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "rl-media"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "base64",
  "ffmpeg-next",
@@ -3326,7 +3384,7 @@ dependencies = [
 
 [[package]]
 name = "rl-update"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "flate2",
  "log",
