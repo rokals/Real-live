@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
+#include <string>
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -15,6 +17,7 @@
 #include "Processing.NDI.structs.h"
 #include "Processing.NDI.Find.h"
 #include "Processing.NDI.Recv.h"
+#include "Processing.NDI.Send.h"
 
 static std::atomic<bool> on_air{false};
 static std::atomic<int> alive{0};
@@ -65,3 +68,24 @@ NDIlib_frame_type_e NDIlib_recv_capture_v2(NDIlib_recv_instance_t, NDIlib_video_
 void NDIlib_recv_free_video_v2(NDIlib_recv_instance_t, const NDIlib_video_frame_v2_t* v) { free(v->p_data); }
 bool NDIlib_recv_set_tally(NDIlib_recv_instance_t, const NDIlib_tally_t* t) { on_air = t->on_program; return true; }
 int NDIlib_recv_get_no_connections(NDIlib_recv_instance_t) { return 1; }
+
+// Émission : la dernière image reçue de chaque sortie est résumée dans un
+// fichier « <dossier>/<nom> », seul moyen simple de la montrer au test.
+struct NDIlib_send_instance_type { std::string file; };
+NDIlib_send_instance_t NDIlib_send_create(const NDIlib_send_create_t* o) {
+    if (o->clock_video || o->clock_audio || o->p_groups) return nullptr;
+    return new NDIlib_send_instance_type{std::string(getenv("FAKE_NDI_OUT")) + "/" + o->p_ndi_name};
+}
+void NDIlib_send_destroy(NDIlib_send_instance_t s) { remove(s->file.c_str()); delete s; }
+int NDIlib_send_get_no_connections(NDIlib_send_instance_t, uint32_t) { return 2; }
+void NDIlib_send_send_video_v2(NDIlib_send_instance_t s, const NDIlib_video_frame_v2_t* v) {
+    if (v->FourCC != NDIlib_FourCC_type_RGBX || v->timecode != NDIlib_send_timecode_synthesize
+        || v->frame_format_type != NDIlib_frame_format_type_progressive || v->p_metadata) return;
+    static std::atomic<unsigned> n{0};
+    const uint8_t* p = v->p_data + v->yres / 2 * v->line_stride_in_bytes + v->xres / 2 * 4;
+    std::string temporary = s->file + ".tmp";
+    FILE* f = fopen(temporary.c_str(), "w");
+    fprintf(f, "%d %d %d %d %d %d %d %u", v->xres, v->yres, v->frame_rate_N, v->frame_rate_D, p[0], p[1], p[2], ++n);
+    fclose(f);
+    rename(temporary.c_str(), s->file.c_str());
+}

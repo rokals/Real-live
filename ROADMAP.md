@@ -42,7 +42,7 @@ Règles valables pour toutes les versions :
 Avant l'audio : le son devra savoir quel programme il suit.
 
 - [x] **0.4.0** Double réal (aperçu, transition, incrustations et noir propres à chacune), trois vues, sorties écran avec leur source : programme, aperçu ou entrée fixe
-- [ ] **0.4.1** Sorties NDI
+- [x] **0.4.1** Sorties NDI
 - [ ] **0.4.2** Sorties DeckLink et AJA, caméra virtuelle
 
 ## Phase 5 — Audio et diffusion (0.5.x)

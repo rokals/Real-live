@@ -7,6 +7,7 @@ mod mixer;
 mod model;
 mod playlist;
 mod pressure;
+mod sender;
 mod transition;
 
 pub use engine::{Command, DEFAULT_BUDGET, Engine, Snapshot, Stats, Viewer};
@@ -19,3 +20,4 @@ pub use rl_media::{
     self as media, CaptureDevice, CaptureMode, CaptureSpec, Driver, LiveStatus, MediaInfo, MediaKind, Phase,
     Signal, Status,
 };
+pub use sender::{Sending, SendingStatus};

@@ -254,6 +254,10 @@ impl Compositor {
         }
     }
 
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
     pub fn device(&self) -> &wgpu::Device {
         &self.device
     }

@@ -8,7 +8,7 @@ use eframe::egui::{
     self, Color32, CursorIcon, Key, Pos2, Rect, RichText, ViewportBuilder, ViewportId, pos2, vec2,
 };
 use eframe::{egui_wgpu::RenderState, wgpu};
-use rl_engine::{Command, Engine, MIXES, Route, Snapshot, Viewer};
+use rl_engine::{Command, Engine, MIXES, Route, Sending, Snapshot, Viewer};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -25,15 +25,24 @@ pub enum Place {
     Window,
     /// Plein écran, par numéro d'écran.
     Screen(usize),
+    /// Source NDI sur le réseau.
+    Ndi,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Output {
-    /// Suit la sortie toute sa vie, même si d'autres sont retirées.
+    /// Numéro affiché. Il ne change jamais, même si d'autres sont retirées.
     id: u32,
     pub route: Route,
     place: Place,
     pub on: bool,
+}
+
+impl Output {
+    /// Nom vu par les autres machines, précédé par NDI de celui de la nôtre.
+    fn network_name(&self) -> String {
+        format!("Real-Live {} {}", t("Sortie", "Output"), self.id)
+    }
 }
 
 #[cfg(test)]
@@ -61,7 +70,7 @@ pub struct Outputs {
     screens: Vec<Screen>,
     checked: Option<Instant>,
     /// Ce que le moteur sait déjà.
-    sent: Vec<Route>,
+    sent: (Vec<Route>, Vec<Sending>),
 }
 
 impl Outputs {
@@ -74,7 +83,7 @@ impl Outputs {
             live: HashMap::new(),
             screens: Vec::new(),
             checked: None,
-            sent: Vec::new(),
+            sent: Default::default(),
         }
     }
 
@@ -104,7 +113,7 @@ impl Outputs {
     ) {
         self.find_screens(frame);
         let mut ids = Vec::new();
-        for (n, o) in session.outputs.iter_mut().enumerate() {
+        for o in &mut session.outputs {
             if let Some(w) = self.live.get(&o.id) {
                 if w.closed.swap(false, Relaxed) {
                     o.on = false;
@@ -115,7 +124,7 @@ impl Outputs {
             }
             // Écran débranché : la sortie attend qu'il revienne.
             let lost = matches!(o.place, Place::Screen(s) if s >= self.screens.len());
-            if !o.on || lost {
+            if !o.on || lost || o.place == Place::Ndi {
                 self.live.remove(&o.id);
                 continue;
             }
@@ -130,7 +139,7 @@ impl Outputs {
                 })
             });
             *window.route.lock().unwrap() = o.route;
-            let title = format!("Real-Live · {} {}", t("Sortie", "Output"), n + 1);
+            let title = format!("Real-Live · {} {}", t("Sortie", "Output"), o.id);
             let mut builder = ViewportBuilder::default()
                 .with_title(title)
                 .with_app_id(crate::APP_ID)
@@ -155,10 +164,14 @@ impl Outputs {
             *windows = ids;
         }
         drop(windows);
-        let routes: Vec<_> = session.outputs.iter().filter(|o| o.on).map(|o| o.route).collect();
-        if routes != self.sent {
-            engine.send(Command::SetRoutes(routes.clone()));
-            self.sent = routes;
+        let (network, windows): (Vec<&Output>, Vec<_>) =
+            session.outputs.iter().filter(|o| o.on).partition(|o| o.place == Place::Ndi);
+        let routes = windows.iter().map(|o| o.route).collect();
+        let sending = network.iter().map(|o| Sending { name: o.network_name(), route: o.route }).collect();
+        if (&routes, &sending) != (&self.sent.0, &self.sent.1) {
+            engine.send(Command::SetRoutes(Vec::clone(&routes)));
+            engine.send(Command::SetSending(Vec::clone(&sending)));
+            self.sent = (routes, sending);
         }
     }
 
@@ -176,7 +189,7 @@ impl Outputs {
         }
     }
 
-    pub fn panel(&mut self, ctx: &egui::Context, session: &mut Session) {
+    pub fn panel(&mut self, ctx: &egui::Context, session: &mut Session, snap: &Snapshot) {
         let mut open = self.open;
         egui::Window::new(t("Sorties", "Outputs"))
             .open(&mut open)
@@ -185,12 +198,12 @@ impl Outputs {
             .default_pos([420.0, 60.0])
             .show(ctx, |ui| {
                 ui.set_width(560.0);
-                self.rows(ui, session);
+                self.rows(ui, session, snap);
             });
         self.open = open;
     }
 
-    fn rows(&self, ui: &mut egui::Ui, session: &mut Session) {
+    fn rows(&self, ui: &mut egui::Ui, session: &mut Session, snap: &Snapshot) {
         if session.outputs.is_empty() {
             let hint = t(
                 "Une sortie envoie un programme, un aperçu ou une entrée fixe vers un écran ou un projecteur.",
@@ -203,7 +216,7 @@ impl Outputs {
         for (n, o) in outputs.iter_mut().enumerate() {
             ui.push_id(o.id, |ui| {
                 ui.horizontal(|ui| {
-                    let name = RichText::new(format!("{} {}", t("Sortie", "Output"), n + 1)).strong();
+                    let name = RichText::new(format!("{} {}", t("Sortie", "Output"), o.id)).strong();
                     let fill = if o.on { theme::LIVE } else { theme::CARD };
                     let button = egui::Button::new(name).fill(fill).min_size(vec2(84.0, 28.0));
                     let hint = if o.on { t("Éteindre", "Turn off") } else { t("Allumer", "Turn on") };
@@ -228,6 +241,7 @@ impl Outputs {
                         .show_ui(ui, |ui| {
                             for p in std::iter::once(Place::Window)
                                 .chain((0..self.screens.len()).map(Place::Screen))
+                                .chain([Place::Ndi])
                             {
                                 ui.selectable_value(&mut o.place, p, self.place_name(p));
                             }
@@ -255,6 +269,7 @@ impl Outputs {
                         );
                         ui.colored_label(theme::WARN, text);
                     }
+                    Place::Ndi => ndi_state(ui, o, snap),
                     _ => {}
                 }
             });
@@ -280,7 +295,8 @@ impl Outputs {
     fn add(&self, session: &mut Session) {
         let used = |s: usize| session.outputs.iter().any(|o| o.place == Place::Screen(s));
         let free = (0..self.screens.len()).find(|s| !self.screens[*s].ours && !used(*s));
-        let id = session.outputs.iter().map(|o| o.id + 1).max().unwrap_or(1);
+        let taken = |id: &u32| session.outputs.iter().any(|o| o.id == *id);
+        let id = (1..).find(|id| !taken(id)).unwrap_or(1);
         session.outputs.push(Output {
             id,
             route: Route::Program(0),
@@ -292,12 +308,43 @@ impl Outputs {
     fn place_name(&self, place: Place) -> String {
         match place {
             Place::Window => t("Fenêtre", "Window").into(),
+            Place::Ndi => "NDI®".into(),
             Place::Screen(s) => match self.screens.get(s) {
                 Some(screen) => screen.label.clone(),
                 None => format!("{} {}", t("Écran", "Screen"), s + 1),
             },
         }
     }
+}
+
+/// Nom sur le réseau et récepteurs, ou ce qui empêche l'envoi.
+fn ndi_state(ui: &mut egui::Ui, o: &Output, snap: &Snapshot) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if !rl_engine::media::ndi_available() {
+            let text =
+                t("NDI n'est pas installé. Installe NDI Tools :", "NDI is not installed. Get NDI Tools:");
+            ui.colored_label(theme::WARN, text);
+        } else {
+            let status = snap.sending.iter().find(|s| s.name == o.network_name());
+            match status.filter(|_| o.on).map(|s| s.viewers) {
+                Some(None) => {
+                    let text = t(
+                        "NDI refuse cette sortie : nom déjà pris ?",
+                        "NDI refuses this output: name taken?",
+                    );
+                    ui.colored_label(theme::WARN, text);
+                }
+                Some(Some(n)) => {
+                    let text = format!("« {} » · {n} {}", o.network_name(), t("récepteur(s)", "receiver(s)"));
+                    ui.colored_label(theme::MUTED, text);
+                }
+                None => _ = ui.colored_label(theme::MUTED, format!("« {} »", o.network_name())),
+            }
+        }
+        ui.hyperlink_to("ndi.video", "https://ndi.video");
+        ui.label(RichText::new("NDI® is a registered trademark of Vizrt NDI AB.").weak().size(10.0));
+    });
 }
 
 fn routes(session: &Session) -> Vec<Route> {

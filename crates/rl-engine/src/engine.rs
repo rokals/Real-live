@@ -3,6 +3,7 @@ use crate::mixer::{Mix, MixInfo, Mixer};
 use crate::model::{InputConfig, InputId, MIXES, Playlist, Route, SourceSpec};
 use crate::playlist::ListPlayer;
 use crate::pressure::Pressure;
+use crate::sender::{Outgoing, Sending, SendingStatus};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use rl_core::{MemoryBudget, Rolling, Tick, Ticker, VideoFormat};
 use rl_gpu::{Compositor, Draw, Target};
@@ -37,6 +38,8 @@ pub enum Command {
     SetDual(bool),
     /// Ce que montrent les sorties : le moteur prépare les images nécessaires.
     SetRoutes(Vec<Route>),
+    /// Sorties NDI. Celles qui gardent leur nom ne sont pas interrompues.
+    SetSending(Vec<Sending>),
     /// Vignettes plus grandes et plus fluides, pour un multiview.
     Monitoring(bool),
     SetFormat(VideoFormat),
@@ -82,6 +85,7 @@ pub struct Snapshot {
     pub mixes: [MixInfo; MIXES],
     /// Entrées envoyées telles quelles vers une sortie.
     pub feeds: Vec<(InputId, Target)>,
+    pub sending: Vec<SendingStatus>,
     pub inputs: Vec<InputInfo>,
     pub stats: Stats,
 }
@@ -193,6 +197,9 @@ struct Worker {
     dual: bool,
     routes: Vec<Route>,
     feeds: Vec<(InputId, Target)>,
+    sending: Vec<Outgoing>,
+    /// Image des sorties sans source.
+    black: Target,
     monitoring: bool,
     inputs: Vec<Input>,
     budget: MemoryBudget,
@@ -211,6 +218,7 @@ struct Worker {
 
 impl Worker {
     fn new(comp: Compositor, format: VideoFormat, rx: Receiver<Command>) -> Self {
+        let black = comp.create_target(format.width, format.height);
         let mixes = [Mixer::new(&comp, format, true), Mixer::new(&comp, format, false)];
         let window = format.rate.fps().round() as usize;
         Self {
@@ -222,6 +230,8 @@ impl Worker {
             dual: false,
             routes: Vec::new(),
             feeds: Vec::new(),
+            sending: Vec::new(),
+            black,
             monitoring: false,
             inputs: Vec::new(),
             budget: MemoryBudget::new(DEFAULT_BUDGET),
@@ -245,7 +255,12 @@ impl Worker {
                 match self.rx.try_recv() {
                     Ok(c) => self.apply(c),
                     Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return,
+                    Err(TryRecvError::Disconnected) => {
+                        // Les images en route retiendraient leurs sorties ouvertes.
+                        self.sending.clear();
+                        let _ = self.comp.device().poll(wgpu::PollType::wait_indefinitely());
+                        return;
+                    }
                 }
             }
             let mut dropped = tick.skipped;
@@ -340,6 +355,21 @@ impl Worker {
                 self.routes = routes;
                 self.update_feeds();
             }
+            Command::SetSending(list) => {
+                let mut old = std::mem::take(&mut self.sending);
+                for config in list {
+                    let same = old.iter().position(|o| o.config.name == config.name);
+                    self.sending.push(match same {
+                        Some(n) => {
+                            let mut o = old.swap_remove(n);
+                            o.config = config;
+                            o
+                        }
+                        None => Outgoing::new(config),
+                    });
+                }
+                self.update_feeds();
+            }
             Command::Monitoring(on) if on != self.monitoring => {
                 self.monitoring = on;
                 let (w, h) = self.thumb_size();
@@ -355,6 +385,7 @@ impl Worker {
                 self.format = format;
                 self.mixes.iter_mut().for_each(|m| m.resize(&self.comp, format));
                 self.feeds.clear();
+                self.black = self.comp.create_target(format.width, format.height);
                 self.update_feeds();
                 self.work = Rolling::new(window);
                 self.late = Rolling::new(window);
@@ -407,10 +438,12 @@ impl Worker {
     /// leur mémoire dès que plus personne ne les regarde.
     fn update_feeds(&mut self) {
         let routed = |r: &Route| matches!(r, Route::Program(1) | Route::Preview(1));
-        let second = self.dual || self.routes.iter().any(routed);
+        let routes: Vec<_> =
+            self.routes.iter().copied().chain(self.sending.iter().map(|s| s.config.route)).collect();
+        let second = self.dual || routes.iter().any(routed);
         self.mixes[1].enable(&self.comp, self.format, second);
         let mut feeds = Vec::new();
-        for r in &self.routes {
+        for r in &routes {
             if let Route::Input(id) = *r
                 && find(&self.inputs, Some(id)).is_some()
                 && !feeds.iter().any(|f: &(InputId, Target)| f.0 == id)
@@ -491,6 +524,15 @@ impl Worker {
             }
         }
         self.comp.render(&passes);
+        for s in &self.sending {
+            let target = match s.config.route {
+                Route::Program(n) => self.mixes.get(n).map(Mixer::program_target),
+                Route::Preview(n) => self.mixes.get(n).map(Mixer::preview_target),
+                Route::Input(id) => self.feeds.iter().find(|f| f.0 == id).map(|f| &f.1),
+                Route::Black => None,
+            };
+            s.push(&self.comp, target.unwrap_or(&self.black), self.format.rate);
+        }
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -498,6 +540,7 @@ impl Worker {
             format: self.format,
             mixes: std::array::from_fn(|n| self.mixes[n].info()),
             feeds: self.feeds.clone(),
+            sending: self.sending.iter().map(Outgoing::status).collect(),
             inputs: self.inputs.iter().map(Input::info).collect(),
             stats: self.stats,
         }

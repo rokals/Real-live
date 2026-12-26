@@ -490,7 +490,7 @@ impl eframe::App for App {
         if self.settings != before {
             self.settings.apply(&self.engine);
         }
-        self.outputs.panel(&ctx, &mut self.session);
+        self.outputs.panel(&ctx, &mut self.session, &snap);
         self.outputs.update(&ctx, frame, &self.engine, &mut self.session);
         self.capture.show(&ctx, &self.engine, &mut self.session);
         self.updater.window(&ctx);

@@ -327,6 +327,14 @@ impl Mixer {
         passes.push((&to.program, program));
     }
 
+    pub fn program_target(&self) -> &Target {
+        &self.targets.program
+    }
+
+    pub fn preview_target(&self) -> &Target {
+        &self.targets.preview
+    }
+
     pub fn info(&self) -> MixInfo {
         MixInfo {
             enabled: self.enabled,

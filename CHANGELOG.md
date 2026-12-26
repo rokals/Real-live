@@ -1,5 +1,15 @@
 # Journal des versions
 
+## 0.4.1
+
+Sorties NDI®.
+
+- Une sortie peut partir sur le réseau en NDI® : programme 1 ou 2, aperçu ou entrée fixe
+- Nombre de récepteurs connectés affiché ; changer la source ne coupe pas la liaison
+- Demande NDI Tools installé, comme pour la réception
+
+NDI® is a registered trademark of Vizrt NDI AB. https://ndi.video
+
 ## 0.4.0
 
 Double réal et sorties.

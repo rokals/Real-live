@@ -1,4 +1,4 @@
-//! Réception NDI®. La bibliothèque NDI n'est pas livrée : on charge celle de
+//! Réception et émission NDI®. La bibliothèque NDI n'est pas livrée : on charge celle de
 //! NDI Tools ou du « NDI Runtime » installés sur la machine.
 //!
 //! NDI® is a registered trademark of Vizrt NDI AB. <https://ndi.video>
@@ -58,6 +58,18 @@ struct Video {
     timestamp: i64,
 }
 
+#[repr(C)]
+struct SendOptions {
+    name: *const c_char,
+    groups: *const c_char,
+    clock_video: bool,
+    clock_audio: bool,
+}
+
+const PROGRESSIVE: c_int = 1;
+/// Horodatage laissé à NDI.
+const SYNTHESIZE: i64 = i64::MAX;
+const RGBX: u32 = u32::from_le_bytes(*b"RGBX");
 const COLOR_UYVY_BGRA: c_int = 1;
 const BANDWIDTH_HIGHEST: c_int = 100;
 const FRAME_VIDEO: c_int = 1;
@@ -75,6 +87,10 @@ struct Ndi {
     free_video: unsafe extern "C" fn(Raw, *const Video),
     set_tally: unsafe extern "C" fn(Raw, *const Tally) -> bool,
     connections: unsafe extern "C" fn(Raw) -> c_int,
+    send_create: unsafe extern "C" fn(*const SendOptions) -> Raw,
+    send_destroy: unsafe extern "C" fn(Raw),
+    send_video: unsafe extern "C" fn(Raw, *const Video),
+    send_viewers: unsafe extern "C" fn(Raw, u32) -> c_int,
     /// Recherche permanente : une source met quelques secondes à se signaler.
     /// Un seul fil à la fois, la liste rendue ne vaut que jusqu'à l'appel suivant.
     finder: Mutex<Finder>,
@@ -137,6 +153,10 @@ fn load() -> Option<Ndi> {
                 free_video: function!("NDIlib_recv_free_video_v2"),
                 set_tally: function!("NDIlib_recv_set_tally"),
                 connections: function!("NDIlib_recv_get_no_connections"),
+                send_create: function!("NDIlib_send_create"),
+                send_destroy: function!("NDIlib_send_destroy"),
+                send_video: function!("NDIlib_send_send_video_v2"),
+                send_viewers: function!("NDIlib_send_get_no_connections"),
                 finder: Mutex::new(Finder(ptr::null_mut())),
             };
             if !initialize() {
@@ -300,4 +320,65 @@ unsafe fn convert(v: &Video) -> Option<ffmpeg_next::frame::Video> {
         }
     }
     Some(f)
+}
+
+/// Émission d'une source sur le réseau.
+pub struct Sender {
+    ndi: &'static Ndi,
+    raw: Raw,
+}
+
+// SAFETY: NDI accepte qu'un émetteur change de fil ; un seul l'utilise à la fois.
+unsafe impl Send for Sender {}
+
+impl Sender {
+    pub fn open(name: &str) -> Result<Self, String> {
+        let ndi = ndi().ok_or("NDI n'est pas installé (ndi.video)")?;
+        let name = CString::new(name).map_err(|e| e.to_string())?;
+        // Le moteur donne déjà la cadence.
+        let options =
+            SendOptions { name: name.as_ptr(), groups: ptr::null(), clock_video: false, clock_audio: false };
+        // SAFETY: options et nom valides pendant l'appel.
+        let raw = unsafe { (ndi.send_create)(&options) };
+        if raw.is_null() {
+            return Err("NDI refuse cette sortie : son nom est peut-être déjà pris".into());
+        }
+        Ok(Self { ndi, raw })
+    }
+
+    /// Envoie une image RVBA opaque. Rend la main une fois l'image encodée.
+    pub fn send(&self, data: &[u8], (width, height): (u32, u32), stride: u32, rate: (u32, u32)) {
+        if width == 0 || data.len() < stride as usize * height as usize || stride < width * 4 {
+            return;
+        }
+        let video = Video {
+            width: width as c_int,
+            height: height as c_int,
+            four_cc: RGBX,
+            rate: [rate.0 as c_int, rate.1 as c_int],
+            aspect: 0.0, // pixels carrés
+            layout: PROGRESSIVE,
+            timecode: SYNTHESIZE,
+            data: data.as_ptr() as *mut u8,
+            stride: stride as c_int,
+            metadata: ptr::null(),
+            timestamp: 0,
+        };
+        // SAFETY: taille vérifiée ; l'envoi synchrone ne garde pas le pointeur
+        // et n'écrit pas dedans.
+        unsafe { (self.ndi.send_video)(self.raw, &video) };
+    }
+
+    /// Nombre de récepteurs connectés.
+    pub fn viewers(&self) -> u32 {
+        // SAFETY: émetteur valide, sans attente.
+        unsafe { (self.ndi.send_viewers)(self.raw, 0) }.max(0) as u32
+    }
+}
+
+impl Drop for Sender {
+    fn drop(&mut self) {
+        // SAFETY: détruit une seule fois.
+        unsafe { (self.ndi.send_destroy)(self.raw) };
+    }
 }
