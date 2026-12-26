@@ -509,6 +509,7 @@ impl eframe::App for App {
         }
         self.outputs.panel(&ctx, &mut self.session, &snap);
         self.outputs.update(&ctx, frame, &self.engine, &mut self.session);
+        self.console.window(&ctx, &self.engine, &mut self.session, &snap);
         if self.capture.show(&ctx, &self.engine, &mut self.session) {
             self.console.open(&ctx);
         }

@@ -4,10 +4,12 @@
 
 mod bridge;
 mod device;
+mod effects;
 mod meter;
 
 pub use bridge::Bridge;
 pub use device::{Channels, Device, Microphone, Speaker, SpeakerState, channels, microphones, speakers};
+pub use effects::{Band, Compressor, Effects, Gate, Limiter, MAX_DELAY_MS, Processor, Reduction};
 pub use meter::{Declick, Level, Meter};
 
 pub const RATE: u32 = 48_000;

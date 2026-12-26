@@ -1,5 +1,16 @@
 # Journal des versions
 
+## 0.5.3
+
+Traitements du son.
+
+- Bouton EFFETS sur chaque entrée et chaque master
+- Égaliseur à quatre bandes, à régler à la souris sur sa courbe, et coupe-bas
+- Porte de bruit, compresseur et limiteur, avec une jauge de ce qu'ils retiennent
+- Retard jusqu'à deux secondes, pour recaler un son en avance sur son image
+- « Voix » : un point de départ tout prêt pour un micro
+- Le limiteur des masters veille d'office : le programme ne sature plus
+
 ## 0.5.2
 
 Écoutes et sorties son.

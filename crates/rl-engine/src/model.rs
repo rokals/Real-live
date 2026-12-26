@@ -1,4 +1,5 @@
 //! Ce que l'on peut régler, et donc enregistrer dans un projet.
+use rl_audio::{Effects, Limiter};
 use rl_gpu as gpu;
 use rl_media::CaptureSpec;
 use serde::{Deserialize, Serialize};
@@ -50,11 +51,20 @@ pub struct Strip {
     pub follow: bool,
     /// Programmes où il s'entend en permanence, s'il ne suit pas l'image.
     pub sends: [bool; MIXES],
+    pub effects: Effects,
 }
 
 impl Default for Strip {
     fn default() -> Self {
-        Self { gain_db: 0.0, mute: false, follow: true, sends: [true; MIXES] }
+        Self { gain_db: 0.0, mute: false, follow: true, sends: [true; MIXES], effects: Effects::default() }
+    }
+}
+
+impl Strip {
+    /// Master : un limiteur veille d'office, car plusieurs sources ensemble saturent vite.
+    pub fn master() -> Self {
+        let limiter = Limiter { on: true, ..Default::default() };
+        Self { effects: Effects { limiter, ..Default::default() }, ..Default::default() }
     }
 }
 

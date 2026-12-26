@@ -4,7 +4,7 @@ use crate::model::Strip;
 use crate::model::{InputId, OVERLAYS, OverlayConfig, TransitionConfig};
 use crate::sound::Master;
 use crate::transition::Transition;
-use rl_audio::Level;
+use rl_audio::{Level, Reduction};
 use rl_core::VideoFormat;
 use rl_gpu::{Compositor, Draw, Fill, Rect, Target};
 use rl_media::Player;
@@ -53,6 +53,7 @@ pub struct MixInfo {
     pub overlays: [bool; OVERLAYS],
     /// Niveau du son de ce programme.
     pub level: Level,
+    pub reduction: Reduction,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -392,6 +393,7 @@ impl Mixer {
             black: (self.black, self.black_level),
             overlays: self.overlays.map(|o| o.on),
             level: self.master.level(),
+            reduction: self.master.reduction(),
         }
     }
 }

@@ -30,12 +30,19 @@ pub enum View {
 }
 
 /// Réglages d'une réal.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MixSetup {
     pub transition: TransitionConfig,
     pub overlays: [OverlayConfig; OVERLAYS],
     pub master: Strip,
+}
+
+impl Default for MixSetup {
+    fn default() -> Self {
+        let (transition, overlays) = Default::default();
+        Self { transition, overlays, master: Strip::master() }
+    }
 }
 
 #[derive(Default)]

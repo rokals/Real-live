@@ -1,7 +1,7 @@
 use crate::model::{InputConfig, InputId, MIXES, SourceSpec};
 use crate::playlist::{ListPlayer, ListStatus};
 use crate::sound::Channel;
-use rl_audio::{Frame, Level};
+use rl_audio::{Frame, Level, Reduction};
 use rl_core::MemoryBudget;
 use rl_gpu::{Compositor, Draw, Fill, SourceTexture, Target};
 use rl_media::{Live, LiveStatus, MediaKind, Player, Status, VideoFrame};
@@ -25,6 +25,7 @@ pub struct InputInfo {
     pub programs: [bool; MIXES],
     /// Niveau après réglage ; absent tant qu'elle n'a fait aucun son.
     pub level: Option<Level>,
+    pub reduction: Reduction,
     /// Faux pour un fichier son, un micro ou une radio.
     pub picture: bool,
     /// Rapport de l'image, une fois connu.
@@ -174,6 +175,7 @@ impl Input {
             programs: self.programs,
             picture: self.has_picture(),
             level: (self.channel.heard || self.has_sound()).then(|| self.channel.level()),
+            reduction: self.channel.reduction(),
             aspect: match &live {
                 Some(l) => Some(l.aspect),
                 None if self.list.is_some() => self.list.as_ref().and_then(ListPlayer::aspect),

@@ -1,10 +1,11 @@
 //! Console son : une tranche par entrée, un master par réal.
+use crate::effects;
 use crate::i18n::t;
 use crate::session::{Session, View};
 use crate::settings::Settings;
 use crate::theme;
 use eframe::egui::{self, Align, Color32, Id, Layout, Rect, RichText, Sense, Stroke, pos2, vec2};
-use rl_engine::{Engine, Level, Listen, MIXES, Snapshot, SpeakerConfig, SpeakerState, Strip, audio};
+use rl_engine::{Engine, InputId, Level, Listen, MIXES, Snapshot, SpeakerConfig, SpeakerState, Strip, audio};
 use std::sync::mpsc::{Receiver, channel};
 
 const WIDTH: f32 = 64.0;
@@ -14,6 +15,14 @@ pub struct Console {
     pub open: bool,
     devices: Vec<audio::Device>,
     search: Option<Receiver<Vec<audio::Device>>>,
+    /// Tranche dont les traitements sont ouverts.
+    effects: Option<Target>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Master(usize),
+    Input(InputId),
 }
 
 impl Console {
@@ -72,7 +81,8 @@ impl Console {
                     let name = if dual { format!("MASTER {}", n + 1) } else { "MASTER".into() };
                     let mut strip = session.mixes[n].master;
                     let level = snap.mixes[n].level;
-                    channel_strip(ui, Id::unique(("master", n)), &name, level, &mut strip, None, None);
+                    let shown = &mut self.effects;
+                    channel_strip(ui, Target::Master(n), &name, level, &mut strip, None, None, shown);
                     session.set_master(engine, n, strip);
                 }
                 let sounding = |id| snap.inputs.iter().find(|i| i.id == id);
@@ -89,7 +99,8 @@ impl Console {
                     let mut solo = session.solo.contains(&id);
                     let before = solo;
                     let s = Some(&mut solo);
-                    channel_strip(ui, Id::unique(id), &name, level, &mut config.sound, Some(sends), s);
+                    let (sound, shown) = (&mut config.sound, &mut self.effects);
+                    channel_strip(ui, Target::Input(id), &name, level, sound, Some(sends), s, shown);
                     if solo != before {
                         session.toggle_solo(engine, id);
                     }
@@ -110,6 +121,37 @@ impl Console {
                 }
             });
         });
+    }
+
+    /// Fenêtre des traitements ; elle reste ouverte même console fermée.
+    pub fn window(&mut self, ctx: &egui::Context, engine: &Engine, session: &mut Session, snap: &Snapshot) {
+        let Some(target) = self.effects else { return };
+        let open = match target {
+            Target::Master(n) => {
+                let name = if snap.mixes[1].enabled { format!("Master {}", n + 1) } else { "Master".into() };
+                let mut strip = session.mixes[n].master;
+                let open = effects::window(ctx, &name, &mut strip.effects, snap.mixes[n].reduction, true);
+                session.set_master(engine, n, strip);
+                open
+            }
+            Target::Input(id) => {
+                let item = session.items.iter().find(|i| i.id == id);
+                let info = snap.inputs.iter().find(|i| i.id == id);
+                if let (Some(item), Some(info)) = (item, info) {
+                    let mut config = item.config.clone();
+                    let name = item.name.clone();
+                    let effects = &mut config.sound.effects;
+                    let open = effects::window(ctx, &name, effects, info.reduction, false);
+                    session.configure(engine, id, config);
+                    open
+                } else {
+                    false
+                }
+            }
+        };
+        if !open {
+            self.effects = None;
+        }
     }
 
     /// Une ligne par carte son : laquelle, et ce qu'on y écoute.
@@ -212,15 +254,21 @@ fn gain_text(db: f32) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // Une tranche, tous ses réglages.
 fn channel_strip(
     ui: &mut egui::Ui,
-    id: Id,
+    target: Target,
     name: &str,
     level: Level,
     strip: &mut Strip,
     sends: Option<Sends>,
     solo: Option<&mut bool>,
+    shown: &mut Option<Target>,
 ) {
+    let id = match target {
+        Target::Master(n) => Id::unique(("master", n)),
+        Target::Input(id) => Id::unique(id),
+    };
     ui.push_id(id, |ui| {
         ui.vertical(|ui| {
             ui.set_width(WIDTH);
@@ -228,7 +276,7 @@ fn channel_strip(
             ui.spacing_mut().button_padding = vec2(2.0, 2.0);
             let title = RichText::new(name).size(11.0).strong();
             ui.add_sized(vec2(WIDTH, 16.0), egui::Label::new(title).truncate()).on_hover_text(name);
-            let height = (ui.available_height() - 84.0).max(90.0);
+            let height = (ui.available_height() - 110.0).max(90.0);
             let (area, r) = ui.allocate_exact_size(vec2(WIDTH, height), Sense::click_and_drag());
             fader(ui, area, &r, level, strip);
             let color = if strip.gain_db > 0.05 { theme::WARN } else { theme::MUTED };
@@ -256,6 +304,16 @@ fn channel_strip(
                     }
                 }
             });
+            let open = *shown == Some(target);
+            let color = if open || strip.effects.active() { theme::ACCENT } else { theme::MUTED };
+            let text = RichText::new(t("EFFETS", "EFFECTS")).size(10.0).color(color);
+            let fill = if open { theme::CARD_HOVER } else { theme::CARD };
+            let hint =
+                t("Égaliseur, compresseur, porte, limiteur, retard", "EQ, compressor, gate, limiter, delay");
+            let r = ui.add_sized(vec2(WIDTH, 22.0), egui::Button::new(text).fill(fill));
+            if r.on_hover_text(hint).clicked() {
+                *shown = if open { None } else { Some(target) };
+            }
             if let Some(s) = sends {
                 follow(ui, strip, &s);
             }

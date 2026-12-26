@@ -44,7 +44,7 @@ pub struct Project {
     #[serde(default)]
     multiview: Multiview,
     /// Son de la première réal.
-    #[serde(default)]
+    #[serde(default = "Strip::master")]
     master: Strip,
     /// Seconde réal.
     #[serde(default)]

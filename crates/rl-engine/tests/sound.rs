@@ -259,3 +259,33 @@ fn solo_is_heard_before_going_on_air() {
         near(heard(), [FULL, 0.0]);
     });
 }
+
+/// Deux sources fortes ensemble : le limiteur du master retient tout.
+#[test]
+fn the_master_never_clips() {
+    calmly((50, 1), |r| {
+        let steady = |hz: u32| {
+            let id = format!("sine=f={hz}:r=48000,volume=7,arealtime[out0]");
+            SourceSpec::Capture(CaptureDevice { driver: Driver::Test, id, name: "fort".into() }.into())
+        };
+        let (a, b) = (r.engine.add(steady(310)), r.engine.add(steady(470)));
+        let heard = |id| r.engine.snapshot().inputs.iter().any(|i| i.id == id && i.level.is_some());
+        let t = Instant::now();
+        while !heard(a) || !heard(b) {
+            assert!(t.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let peak = |s: Vec<f32>| s.iter().fold(0f32, |m, v| m.max(v.abs()));
+        r.hear(0, 0.5);
+        let top = peak(r.hear(0, 1.0));
+        let ceiling = 10f32.powf(-1.0 / 20.0);
+        assert!(top <= ceiling + 1e-5 && top > 0.8, "{top}");
+        let m = r.engine.snapshot().mixes[0].clone();
+        assert!(m.reduction.limiter > 1.0 && !m.level.clipped);
+        // Sans lui, ça sature bien.
+        r.engine.mix(0, Mix::SetMaster(Strip::default()));
+        r.hear(0, 0.5);
+        assert!(peak(r.hear(0, 1.0)) > 1.2);
+        assert!(r.engine.snapshot().mixes[0].level.clipped);
+    });
+}

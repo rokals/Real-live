@@ -3,6 +3,7 @@
 mod app;
 mod capture;
 mod console;
+mod effects;
 mod files;
 mod i18n;
 mod icons;
