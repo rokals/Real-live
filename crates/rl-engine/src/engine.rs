@@ -8,6 +8,7 @@ use crate::recording::{Recording, RecordingState, RecordingStatus, Recordist};
 use crate::sender::{Outgoing, Sending, SendingStatus};
 use crate::sound::{Sound, SpeakerStatus};
 use crate::streaming::{Streamer, Streaming, StreamingStatus};
+use crate::timer::{Running, Timer, TimerOrder};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use rl_audio::Frame;
 use rl_core::Hold;
@@ -64,6 +65,9 @@ pub enum Command {
     Loop(InputId, bool),
     /// Change une playlist sans interrompre ce qui passe.
     Edit(InputId, Playlist),
+    /// Change les réglages d'un minuteur sans l'arrêter.
+    SetTimer(InputId, Box<Timer>),
+    Timer(InputId, TimerOrder),
     /// Passe à un fichier de la playlist.
     GoTo(InputId, usize),
     /// Position en secondes dans le média.
@@ -486,7 +490,15 @@ impl Worker {
             Command::Play(id, on) => {
                 self.with_player(id, |p| p.set_playing(on));
                 self.with_list(id, |l| l.set_playing(on));
+                self.with_timer(id, |t| t.play(on));
             }
+            Command::SetTimer(id, timer) => {
+                if let Some(i) = self.input(id).filter(|i| i.timer.is_some()) {
+                    i.spec = SourceSpec::Timer(timer.clone());
+                }
+                self.with_timer(id, |t| t.set(*timer));
+            }
+            Command::Timer(id, order) => self.with_timer(id, |t| t.order(order)),
             Command::Loop(id, on) => {
                 self.with_player(id, |p| p.set_looping(on));
                 self.with_list(id, |l| l.set_looping(on));
@@ -554,6 +566,12 @@ impl Worker {
         self.inputs.iter_mut().find(|i| i.id == id)
     }
 
+    fn with_timer(&mut self, id: InputId, f: impl FnOnce(&mut Running)) {
+        if let Some(t) = self.input(id).and_then(|i| i.timer.as_mut()) {
+            f(t);
+        }
+    }
+
     fn with_player(&mut self, id: InputId, f: impl FnOnce(&mut Player)) {
         if let Some(p) = self.input(id).and_then(|i| i.player.as_mut()) {
             f(p);
@@ -602,9 +620,10 @@ impl Worker {
             m.advance(dt, &self.inputs);
         }
         self.update_on_air();
+        let size = (self.format.width, self.format.height);
         let mut over = Vec::new();
         for input in &mut self.inputs {
-            if input.advance(dt as f64) {
+            if input.advance(dt as f64, size) {
                 over.push(input.id);
             }
         }
@@ -643,6 +662,9 @@ impl Worker {
             }
             if let Some(l) = i.list.as_mut().filter(|_| now != i.on_air) {
                 l.set_playing(now);
+            }
+            if let Some(t) = i.timer.as_mut().filter(|t| now && !i.on_air && t.starts_on_air()) {
+                t.play(true);
             }
             i.on_air = now;
             i.set_tally(now, previews.contains(&i.id));

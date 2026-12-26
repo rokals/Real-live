@@ -7,6 +7,7 @@ use crate::icons::{self, Icon};
 use crate::session::Session;
 use crate::textures::Textures;
 use crate::theme;
+use crate::timer;
 use eframe::egui::{
     self, Align2, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Vec2, pos2,
     vec2,
@@ -28,17 +29,19 @@ enum Tab {
     Layers,
     Key,
     Color,
+    Time,
+    Look,
 }
 
 /// Sections ouvertes la première fois.
-const OPEN: [bool; 8] = [true, true, true, true, false, false, false, false];
+const OPEN: [bool; 10] = [true, true, true, true, false, false, false, false, true, true];
 
 pub struct Inspector {
     open: bool,
     selected: Option<InputId>,
     /// Section en cours : c'est elle que servent les poignées de l'aperçu.
     tab: Tab,
-    sections: [bool; 8],
+    sections: [bool; 10],
     /// Calque choisi dans la liste.
     layer: usize,
     grab: Option<Grab>,
@@ -173,11 +176,20 @@ impl Inspector {
             ui.push_id(id, |ui| {
                 // Place de la barre de défilement.
                 ui.set_width(ui.available_width() - 6.0);
-                self.section(ui, Tab::Info, t("Infos", "Info"), false, |_, ui| {
-                    if details::info(ui, engine, session, info) {
-                        ask = Some(Ask::Replace(id));
-                    }
-                });
+                if let SourceSpec::Timer(_) = &spec {
+                    self.section(ui, Tab::Time, t("Temps", "Time"), false, |_, ui| {
+                        timer::time_section(ui, engine, session, id, info.timer.as_ref());
+                    });
+                    self.section(ui, Tab::Look, t("Apparence", "Look"), false, |_, ui| {
+                        timer::look_section(ui, engine, session, id);
+                    });
+                } else {
+                    self.section(ui, Tab::Info, t("Infos", "Info"), false, |_, ui| {
+                        if details::info(ui, engine, session, info) {
+                            ask = Some(Ask::Replace(id));
+                        }
+                    });
+                }
                 if let SourceSpec::List(list) = &spec {
                     self.section(ui, Tab::List, t("Liste", "List"), false, |_, ui| {
                         if let Some(new) = list_editor(ui, engine, id, list, info.list, c.files) {

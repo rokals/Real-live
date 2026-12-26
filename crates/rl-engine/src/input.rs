@@ -1,6 +1,7 @@
 use crate::model::{AtEnd, InputConfig, InputId, MAX_PICTURE_DELAY_MS, MIXES, Placement, SourceSpec};
 use crate::playlist::{ListPlayer, ListStatus};
 use crate::sound::Channel;
+use crate::timer::{Running, TimerStatus};
 use crossbeam_channel::Receiver;
 use rl_audio::{Frame, Level, Reduction};
 use rl_core::MemoryBudget;
@@ -20,6 +21,8 @@ pub struct InputInfo {
     pub live: Option<LiveStatus>,
     /// Présent pour les playlists.
     pub list: Option<ListStatus>,
+    /// Présent pour les minuteurs.
+    pub timer: Option<TimerStatus>,
     /// Visible à l'antenne, y compris comme calque ou incrustation.
     pub on_air: bool,
     /// Visible dans chacun des programmes.
@@ -42,6 +45,7 @@ pub(crate) struct Input {
     pub thumb: Target,
     pub player: Option<Player>,
     pub list: Option<ListPlayer>,
+    pub timer: Option<Running>,
     live: Option<Live>,
     pub on_air: bool,
     pub programs: [bool; MIXES],
@@ -77,6 +81,10 @@ impl Input {
             SourceSpec::Capture(c) => Some(Live::open(c.clone())),
             _ => None,
         };
+        let timer = match &spec {
+            SourceSpec::Timer(t) => Some(Running::new(*t.clone())),
+            _ => None,
+        };
         // Dessinée ailleurs : l'antenne n'attend pas la mire.
         let card = matches!(spec, SourceSpec::TestCard).then(|| {
             let (tx, rx) = crossbeam_channel::bounded(1);
@@ -87,6 +95,7 @@ impl Input {
             id,
             spec,
             card,
+            timer,
             list,
             live,
             config: InputConfig::default(),
@@ -113,7 +122,11 @@ impl Input {
     }
 
     /// Vrai si l'entrée vient d'arriver au bout et demande la suite.
-    pub fn advance(&mut self, dt: f64) -> bool {
+    /// `size` : dimensions du programme.
+    pub fn advance(&mut self, dt: f64, size: (u32, u32)) -> bool {
+        if let Some(t) = &mut self.timer {
+            return t.advance(dt, size) && self.on_air;
+        }
         self.clock += dt;
         let mut new = self.player.as_mut().and_then(|p| p.advance(dt));
         if let Some(card) = self.card.as_ref().and_then(|c| c.try_recv().ok()) {
@@ -188,6 +201,9 @@ impl Input {
         if let Some(frame) = self.pending.take() {
             SourceTexture::upload(&mut self.texture, comp, &frame.image());
         }
+        if let Some(t) = &mut self.timer {
+            t.upload(&mut self.texture, comp);
+        }
         if let Some(l) = &mut self.list {
             l.upload(comp);
         }
@@ -204,6 +220,10 @@ impl Input {
             SourceSpec::Scene | SourceSpec::List(_) => return None,
             SourceSpec::TestCard => {
                 (Fill::Video { texture: self.texture.as_ref()?, quarter_turns: 0 }, 16.0 / 9.0)
+            }
+            SourceSpec::Timer(_) => {
+                let aspect = self.timer.as_ref()?.aspect();
+                (Fill::Video { texture: self.texture.as_ref()?, quarter_turns: 0 }, aspect)
             }
             // Signal perdu : la dernière image reste, mieux qu'un noir à l'antenne.
             SourceSpec::Capture(_) => {
@@ -251,6 +271,7 @@ impl Input {
                 None => self.player.as_ref().and_then(|p| p.info()).map(|i| i.aspect),
             },
             list: self.list.as_ref().map(ListPlayer::status),
+            timer: self.timer.as_ref().map(Running::status),
             live,
         }
     }

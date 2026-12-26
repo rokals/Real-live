@@ -3,6 +3,22 @@
 version = 4
 
 [[package]]
+name = "ab_glyph"
+version = "0.2.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
+dependencies = [
+ "ab_glyph_rasterizer",
+ "owned_ttf_parser",
+]
+
+[[package]]
+name = "ab_glyph_rasterizer"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
+
+[[package]]
 name = "accesskit"
 version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2984,6 +3000,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "owned_ttf_parser"
+version = "0.25.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
+dependencies = [
+ "ttf-parser",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3378,7 +3403,7 @@ dependencies = [
 
 [[package]]
 name = "real-live"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "crash-handler",
  "crossbeam-channel",
@@ -3519,14 +3544,14 @@ dependencies = [
 
 [[package]]
 name = "rl-aja"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "rl-audio"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "cpal",
  "log",
@@ -3536,16 +3561,18 @@ dependencies = [
 
 [[package]]
 name = "rl-core"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "rl-engine"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
+ "ab_glyph",
  "crossbeam-channel",
+ "jiff",
  "log",
  "memory-stats",
  "rl-audio",
@@ -3559,7 +3586,7 @@ dependencies = [
 
 [[package]]
 name = "rl-gpu"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "bytemuck",
  "log",
@@ -3571,7 +3598,7 @@ dependencies = [
 
 [[package]]
 name = "rl-media"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "base64",
  "ffmpeg-next",
@@ -3592,7 +3619,7 @@ dependencies = [
 
 [[package]]
 name = "rl-update"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "flate2",
  "log",
@@ -4339,6 +4366,12 @@ dependencies = [
  "nom 8.0.0",
  "petgraph",
 ]
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "tungstenite"

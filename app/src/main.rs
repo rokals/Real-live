@@ -30,6 +30,7 @@ mod settings;
 mod stream;
 mod textures;
 mod theme;
+mod timer;
 mod update;
 
 use rl_engine::media;

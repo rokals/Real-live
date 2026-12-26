@@ -702,6 +702,9 @@ impl App {
         let recent = &self.settings.media;
         let added = self.adder.show(&ctx, above, &self.engine, &mut self.session, &self.files, recent);
         if let Some(added) = added {
+            if added.tune {
+                self.inspector.open(added.id);
+            }
             self.inspector.follow(added.id);
             if added.microphone {
                 self.console.open(&ctx);

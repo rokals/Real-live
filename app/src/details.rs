@@ -123,6 +123,8 @@ pub fn info(ui: &mut Ui, engine: &Engine, session: &mut Session, input: &InputIn
             ui.colored_label(theme::MUTED, text);
             false
         }
+        // Ses propres sections disent tout.
+        SourceSpec::Timer(_) => false,
         SourceSpec::Bars | SourceSpec::TestCard => {
             ui.colored_label(theme::MUTED, t("Mire créée par Real-Live.", "Bars made by Real-Live."));
             false

@@ -12,8 +12,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// À augmenter si un ancien logiciel ne peut plus lire les nouveaux fichiers.
-/// 2 : sources en direct et playlists (0.3). 3 : mire fixe (0.5.4).
-const VERSION: u32 = 3;
+/// 2 : sources en direct et playlists (0.3). 3 : mire fixe (0.5.4). 4 : minuteurs (0.5.9).
+const VERSION: u32 = 4;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct SavedInput {
@@ -217,7 +217,11 @@ mod tests {
         Project {
             version: VERSION,
             format: VideoFormat::default(),
-            inputs: vec![input(2, SourceSpec::File(file)), input(7, SourceSpec::Scene)],
+            inputs: vec![
+                input(2, SourceSpec::File(file)),
+                input(7, SourceSpec::Scene),
+                input(8, SourceSpec::Timer(Box::default())),
+            ],
             transition: TransitionConfig { kind: TransitionKind::Push, ..Default::default() },
             overlays: Default::default(),
             multiview: Multiview::default(),

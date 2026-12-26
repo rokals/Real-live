@@ -111,6 +111,7 @@ jobs:
           cp README.md CHANGELOG.md $out
           cp ffmpeg/LICENSE.txt $out/LICENCE-FFmpeg.txt
           cp ajantv2/LICENSE $out/LICENCE-AJA.txt
+          for f in crates/rl-engine/fonts/OFL-*.txt; do cp $f $out/LICENCE-police-$(basename $f); done
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/real-live.exe $out
             7z a -tzip real-live-windows-symboles.zip ./target/release/real_live.pdb >/dev/null

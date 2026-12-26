@@ -9,10 +9,11 @@ use crate::inspector::Inspector;
 use crate::session::{Item, Session, View};
 use crate::textures::Textures;
 use crate::theme;
+use crate::timer;
 use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind, vec2};
 use rl_engine::{
     Command, Driver, Engine, InputId, InputInfo, ListStatus, LiveStatus, MIXES, MediaInfo, MediaKind, Mix,
-    Phase, Signal, Snapshot, SourceSpec, Status,
+    Phase, Signal, Snapshot, SourceSpec, Status, Timer,
 };
 
 /// Ce que l'utilisateur demande depuis une vignette.
@@ -21,6 +22,7 @@ enum Action {
     Tune,
     Replace,
     Reload,
+    Edit(Box<Timer>),
     Remove,
 }
 
@@ -53,13 +55,14 @@ pub fn show(
             },
         );
     });
-    let mut removed = None;
+    let (mut removed, mut edited) = (None, None);
     egui::ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             for (n, item) in session.items.iter().enumerate() {
                 // Le moteur le découvre à l'image suivante.
                 let Some(info) = snap.inputs.iter().find(|i| i.id == item.id) else { continue };
                 match tile(ui, engine, session, view, n + 1, &item.name, info, snap, textures) {
+                    Some(Action::Edit(timer)) => edited = Some((item.id, timer)),
                     Some(Action::Remove) => removed = Some(item.id),
                     Some(Action::Replace) => replace(ui.ctx(), item, files, capture),
                     Some(Action::Reload) => {
@@ -75,6 +78,9 @@ pub fn show(
             }
         });
     });
+    if let Some((id, timer)) = edited {
+        session.edit_timer(engine, id, *timer);
+    }
     if let Some(id) = removed {
         session.remove(engine, id);
     }
@@ -208,6 +214,12 @@ fn tile(
         let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
         live_footer(ui, input, live, bottom);
     }
+    let mut action = None;
+    if let (Some(s), SourceSpec::Timer(timer)) = (&input.timer, &input.spec) {
+        let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
+        let new = timer::footer(ui, engine, input.id, timer, s, bottom);
+        action = new.map(|t| Action::Edit(Box::new(t)));
+    }
     if let Some(list) = &input.list {
         let bottom = Rect::from_min_max(rect.left_bottom() - vec2(0.0, theme::TRANSPORT + 2.0), rect.max);
         list_footer(ui, engine, input.id, list, bottom);
@@ -227,7 +239,6 @@ fn tile(
             ));
         }
     }
-    let mut action = None;
     let hovered = ui.rect_contains_pointer(rect);
     if hovered {
         let corner = Rect::from_min_size(top.right_top() + vec2(-26.0, 4.0), vec2(22.0, 22.0));

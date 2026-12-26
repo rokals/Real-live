@@ -4,7 +4,7 @@ use crate::project::Project;
 use crate::session::Session;
 use crate::settings::Settings;
 use crossbeam_channel::{Sender, bounded};
-use rl_engine::{Command, Engine, InputId, MIXES, Mix, OVERLAYS, Snapshot};
+use rl_engine::{Command, Engine, InputId, MIXES, Mix, OVERLAYS, Snapshot, TimerOrder, TimerState};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -48,6 +48,8 @@ pub struct Show {
     active: usize,
     live: [Live; MIXES],
     media: Vec<Media>,
+    #[serde(default)]
+    timers: Vec<(InputId, TimerState)>,
     pub recording: bool,
     pub streams: Vec<u32>,
 }
@@ -116,6 +118,7 @@ impl Show {
             active: session.active,
             live: std::array::from_fn(live),
             media: media.collect(),
+            timers: snap.inputs.iter().filter_map(|i| Some((i.id, i.timer.as_ref()?.state))).collect(),
             recording: false,
             streams: Vec::new(),
         }
@@ -141,6 +144,12 @@ impl Show {
                 }
             }
             engine.send(Command::Seek(m.id, m.at));
+        }
+        // Un minuteur en marche a continué de compter pendant la chute.
+        let away = (time() - self.time).max(0.0);
+        for (id, mut s) in self.timers {
+            s.elapsed += if s.running { away } else { 0.0 };
+            engine.send(Command::Timer(id, TimerOrder::Set(s)));
         }
         for (n, l) in self.live.iter().enumerate() {
             engine.mix(n, Mix::FadeToBlack(l.black));

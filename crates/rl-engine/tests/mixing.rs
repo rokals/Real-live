@@ -615,3 +615,74 @@ fn test_card_shows_its_bars() {
     near(at(0.03, 0.9), [0, 0, 0]);
     near(at(0.95, 0.9), [255, 255, 255]);
 }
+
+/// Minuteur au fond coloré par son état, le reste transparent.
+fn timer(seconds: u32) -> Timer {
+    Timer {
+        seconds,
+        paint: Paint::Background,
+        backdrop: Backdrop::Label,
+        place: [1.0, 1.0],
+        size: 0.2,
+        fine: [0, 255, 0],
+        late: [255, 0, 0],
+        ..Default::default()
+    }
+}
+
+/// Un point du fond de l'étiquette, sous le texte.
+const LABEL: (f32, f32) = (0.8, 0.94);
+
+#[test]
+fn a_timer_lies_over_the_picture_and_changes_color() {
+    let Some(r) = rig() else { return };
+    let (_, blue) = r.red_and_blue();
+    let id = r.engine.add(SourceSpec::Timer(Box::new(timer(1))));
+    r.mix(0, Mix::CutTo(Some(blue)));
+    r.mix(0, Mix::SetOverlay(0, OverlayConfig { source: Some(id), fade_ms: 0, ..Default::default() }));
+    r.mix(0, Mix::Overlay(0, true));
+    let state = |s: &Snapshot| s.inputs.iter().find(|i| i.id == id).unwrap().timer.clone().unwrap();
+    // Le dessin se fait à côté : il arrive une image ou deux après.
+    let shows = |what: &str, color: [u8; 3]| {
+        let t = Instant::now();
+        while r.pixels(false)(LABEL.0, LABEL.1).iter().zip(color).any(|(a, b)| a.abs_diff(b) > 3) {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "{what} : {:?}",
+                r.pixels(false)(LABEL.0, LABEL.1)
+            );
+        }
+        near(r.pixels(false)(0.1, 0.1), [0, 0, 255]);
+    };
+    shows("à temps", [0, 255, 0]);
+    assert!(!state(&r.engine.snapshot()).state.running);
+    r.send(Command::Play(id, true));
+    r.until("dépassement", |s| &*state(s).text == "-0:01");
+    shows("dépassé", [255, 0, 0]);
+    // Changer un réglage ne remet pas le compte à zéro.
+    r.send(Command::SetTimer(id, Box::new(Timer { late: [255, 0, 255], ..timer(1) })));
+    shows("réglé", [255, 0, 255]);
+    assert!(state(&r.engine.snapshot()).state.elapsed > 1.9);
+    r.send(Command::Timer(id, TimerOrder::Reset));
+    r.until("remise à zéro", |s| &*state(s).text == "0:01");
+    shows("reparti", [0, 255, 0]);
+}
+
+#[test]
+fn a_countdown_launches_the_show() {
+    let Some(r) = rig() else { return };
+    let camera = r.engine.add(RED);
+    let start = Timer { auto: true, next: true, overtime: false, ..timer(1) };
+    let id = r.engine.add(SourceSpec::Timer(Box::new(start)));
+    r.mix(0, Mix::Preview(Some(id)));
+    r.settle();
+    let state = |s: &Snapshot| s.inputs.iter().find(|i| i.id == id).unwrap().timer.clone().unwrap();
+    assert!(!state(&r.engine.snapshot()).state.running, "pas encore à l'antenne");
+    r.mix(0, Mix::Cut);
+    r.mix(0, Mix::Preview(Some(camera)));
+    r.until("départ", |s| state(s).state.running);
+    r.until("la caméra prend la suite", |s| s.mixes[0].program == Some(camera));
+    r.until("fin de la transition", |s| s.mixes[0].transition.is_none());
+    near(r.pixels(false)(0.5, 0.5), [255, 0, 0]);
+    assert_eq!(&*state(&r.engine.snapshot()).text, "0:00");
+}

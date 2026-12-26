@@ -56,12 +56,12 @@ Avant l'audio : le son devra savoir quel programme il suit.
 - [x] **0.5.6** Stream RTMP et SRT, reconnexion automatique
 - [x] **0.5.7** Le socle : lecture isolée, relance automatique sur le même show, rapports de plantage
 - [x] **0.5.8** Enregistrement ISO : chaque source dans son fichier, image et son
-- [ ] **0.5.9** Minuteur : décompte, chronomètre, compte à rebours vers une heure
+- [x] **0.5.9** Minuteur : décompte, chronomètre, compte à rebours vers une heure, horloge
 
 ## Phase 6 — Titrage et direct (0.6.x)
 
 - [ ] **0.6.0** Éditeur de titres, modèles, animations d'entrée et de sortie
-- [ ] **0.6.1** Scores et horloge
+- [ ] **0.6.1** Scores
 - [ ] **0.6.2** Titres pilotés par des données (CSV, Google Sheets, JSON)
 - [ ] **0.6.3** Ralenti et replay instantané
 

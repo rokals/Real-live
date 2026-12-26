@@ -5,8 +5,9 @@ use crate::i18n::t;
 use crate::icons::{self, Icon};
 use crate::session::{Session, colors};
 use crate::theme;
+use crate::timer;
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, vec2};
-use rl_engine::{Driver, Engine, InputId, Mix, SourceSpec};
+use rl_engine::{Driver, Engine, InputId, Mix, SourceSpec, Timer};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -17,6 +18,7 @@ enum Page {
     Scene,
     Bars,
     Color,
+    Timer,
 }
 
 impl Page {
@@ -29,7 +31,7 @@ impl Page {
             Self::Live(Live::Network),
             Self::Live(Live::Web),
         ],
-        &[Self::Scene, Self::Color, Self::Bars],
+        &[Self::Timer, Self::Scene, Self::Color, Self::Bars],
     ];
 
     fn label(self) -> &'static str {
@@ -39,6 +41,7 @@ impl Page {
             Self::Live(Live::Device) => t("Caméra, carte, NDI", "Camera, card, NDI"),
             Self::Live(Live::Network) => t("Flux réseau", "Network stream"),
             Self::Live(l) => l.label(),
+            Self::Timer => t("Minuteur", "Timer"),
             Self::Scene => t("Composition", "Scene"),
             Self::Bars => t("Mire", "Test bars"),
             Self::Color => t("Couleur", "Color"),
@@ -52,6 +55,7 @@ impl Page {
             Self::File(Kind::Sound) => Icon::Sound,
             Self::List => Icon::List,
             Self::Live(l) => l.icon(),
+            Self::Timer => Icon::Timer,
             Self::Scene => Icon::Layers,
             Self::Bars => Icon::Bars,
             Self::Color => Icon::Drop,
@@ -68,6 +72,7 @@ pub struct Adder {
     page: Page,
     live: CaptureDialog,
     color: [u8; 3],
+    timer: Timer,
 }
 
 impl Default for Adder {
@@ -80,6 +85,7 @@ impl Default for Adder {
             page,
             live: CaptureDialog::default(),
             color: [40, 90, 200],
+            timer: timer::fresh(),
         }
     }
 }
@@ -89,6 +95,8 @@ pub struct Added {
     pub id: InputId,
     /// Un micro s'ajoute coupé : la console doit s'ouvrir.
     pub microphone: bool,
+    /// Il reste beaucoup à régler : l'inspecteur doit s'ouvrir.
+    pub tune: bool,
 }
 
 impl Adder {
@@ -209,7 +217,7 @@ impl Adder {
         let previewed = |session: &mut Session, spec| {
             let id = session.add(engine, spec);
             session.mix(engine, Mix::Preview(Some(id)));
-            Some(Added { id, microphone: false })
+            Some(Added { id, microphone: false, tune: false })
         };
         ui.label(RichText::new(self.page.label()).strong().size(15.0));
         ui.add_space(4.0);
@@ -250,7 +258,11 @@ impl Adder {
                 let item = session.items.iter().find(|i| i.id == id);
                 let microphone = item
                     .is_some_and(|i| matches!(&i.spec, SourceSpec::Capture(c) if c.driver == Driver::Sound));
-                return Some(Added { id, microphone });
+                return Some(Added { id, microphone, tune: false });
+            }
+            Page::Timer => {
+                let added = previewed(session, timer::page(ui, &mut self.timer)?)?;
+                return Some(Added { tune: true, ..added });
             }
             Page::Scene => {
                 hint(

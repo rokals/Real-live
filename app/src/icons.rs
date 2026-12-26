@@ -25,6 +25,7 @@ pub enum Icon {
     Layers,
     List,
     Bars,
+    Timer,
     Drop,
     /// Sortir un panneau dans sa propre fenêtre, ou l'y ranger.
     Detach,
@@ -97,6 +98,13 @@ pub fn draw(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
                 p.circle_filled(at(0.08, y), 1.4, color);
                 p.line_segment([at(0.28, y), at(1.0, y)], line);
             }
+        }
+        Icon::Timer => {
+            let (c, radius) = (at(0.5, 0.56), r.width() * 0.42);
+            p.circle_stroke(c, radius, line);
+            p.line_segment([at(0.38, 0.0), at(0.62, 0.0)], line);
+            p.line_segment([c, c + vec2(0.0, -radius * 0.6)], line);
+            p.line_segment([c, c + vec2(radius * 0.45, 0.0)], line);
         }
         Icon::Bars => {
             for (n, shade) in [1.0, 0.75, 0.5, 0.3].into_iter().enumerate() {

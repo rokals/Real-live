@@ -1,5 +1,18 @@
 # Journal des versions
 
+## 0.5.9
+
+Minuteur.
+
+- « + Entrée », Minuteur : un décompte, un chronomètre, un compte à rebours vers une date et une heure, ou l'horloge ; il s'ajoute à la barre des entrées comme le reste
+- Vert à temps, rouge une fois dépassé, sur le texte ou sur le fond ; les couleurs se changent et se coupent, et un orange peut prévenir avant la fin
+- Continuer après zéro pour compter le dépassement, ou s'arrêter à zéro, avec un texte au choix à la place des chiffres
+- Fond noir par défaut : couleur, transparence, sur toute l'image ou en étiquette autour du texte, à poser en incrustation sur une caméra
+- Titre, trois polices dont une à segments, taille, neuf places, ombre, dixièmes, format des heures
+- Lancer, remettre au départ, une minute de plus ou de moins, depuis la vignette ou l'inspecteur, même à l'antenne
+- Départ automatique en arrivant à l'antenne, et passage à l'aperçu à la fin : de quoi lancer un stream tout seul à l'heure dite
+- Après une chute, un minuteur en marche reprend sans avoir perdu de temps
+
 ## 0.5.8
 
 Enregistrement ISO.

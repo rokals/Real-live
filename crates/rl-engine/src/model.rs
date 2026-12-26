@@ -1,4 +1,5 @@
 //! Ce que l'on peut régler, et donc enregistrer dans un projet.
+use crate::timer::Timer;
 use rl_audio::{Effects, Limiter};
 use rl_gpu as gpu;
 use rl_media::CaptureSpec;
@@ -22,6 +23,8 @@ pub enum SourceSpec {
     Scene,
     /// Mire fixe, pour régler un écran.
     TestCard,
+    /// Décompte, chronomètre, compte à rebours vers une heure, horloge.
+    Timer(Box<Timer>),
 }
 
 impl SourceSpec {

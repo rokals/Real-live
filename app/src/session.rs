@@ -3,9 +3,10 @@
 use crate::i18n::t;
 use crate::multiview::Multiview;
 use crate::outputs::Output;
+use crate::timer;
 use rl_engine::{
     Command, Engine, InputConfig, InputId, MIXES, Mix, OVERLAYS, OverlayConfig, Playlist, Route, SourceSpec,
-    Strip, TransitionConfig,
+    Strip, Timer, TransitionConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -127,6 +128,25 @@ impl Session {
         }
     }
 
+    pub fn timer(&self, id: InputId) -> Option<Timer> {
+        match self.items.iter().find(|i| i.id == id).map(|i| &i.spec) {
+            Some(SourceSpec::Timer(t)) => Some(*t.clone()),
+            _ => None,
+        }
+    }
+
+    /// Change un minuteur sans l'arrêter.
+    pub fn edit_timer(&mut self, engine: &Engine, id: InputId, timer: Timer) {
+        let new = SourceSpec::Timer(Box::new(timer.clone()));
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id && i.spec != new) {
+            if item.name == default_name(&item.spec) {
+                item.name = default_name(&new);
+            }
+            item.spec = new;
+            engine.send(Command::SetTimer(id, Box::new(timer)));
+        }
+    }
+
     /// Ajoute des fichiers au bout d'une playlist.
     pub fn extend_list(&mut self, engine: &Engine, id: InputId, files: Vec<PathBuf>) {
         let item = self.items.iter().find(|i| i.id == id);
@@ -223,6 +243,7 @@ fn default_name(spec: &SourceSpec) -> String {
         SourceSpec::Capture(c) => c.name.clone(),
         SourceSpec::List(_) => t("Playlist", "Playlist").into(),
         SourceSpec::Bars | SourceSpec::TestCard => t("Mire", "Bars").into(),
+        SourceSpec::Timer(timer) => timer::name(timer),
         SourceSpec::Scene => t("Composition", "Scene").into(),
         SourceSpec::Color(c) => {
             colors().iter().find(|k| k.1 == *c).map_or_else(|| t("Couleur", "Color").into(), |k| k.0.into())
