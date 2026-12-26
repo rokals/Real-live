@@ -5,7 +5,7 @@ use crate::multiview::Multiview;
 use crate::outputs::Output;
 use rl_engine::{
     Command, Engine, InputConfig, InputId, MIXES, Mix, OVERLAYS, OverlayConfig, Playlist, Route, SourceSpec,
-    TransitionConfig,
+    Strip, TransitionConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -35,6 +35,7 @@ pub enum View {
 pub struct MixSetup {
     pub transition: TransitionConfig,
     pub overlays: [OverlayConfig; OVERLAYS],
+    pub master: Strip,
 }
 
 #[derive(Default)]
@@ -168,6 +169,13 @@ impl Session {
             }
             self.mixes[mix].overlays[n] = config;
             engine.mix(mix, Mix::SetOverlay(n, config));
+        }
+    }
+
+    pub fn set_master(&mut self, engine: &Engine, mix: usize, config: Strip) {
+        if config != self.mixes[mix].master {
+            self.mixes[mix].master = config;
+            engine.mix(mix, Mix::SetMaster(config));
         }
     }
 

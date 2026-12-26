@@ -4,7 +4,7 @@ use crate::multiview::Multiview;
 use crate::outputs::Output;
 use crate::session::{Item, MixSetup, Session, View};
 use rl_engine::{
-    Command, Engine, InputConfig, InputId, Mix, OVERLAYS, OverlayConfig, Snapshot, SourceSpec,
+    Command, Engine, InputConfig, InputId, Mix, OVERLAYS, OverlayConfig, Snapshot, SourceSpec, Strip,
     TransitionConfig, VideoFormat,
 };
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,9 @@ pub struct Project {
     overlays: [OverlayConfig; OVERLAYS],
     #[serde(default)]
     multiview: Multiview,
+    /// Son de la première réal.
+    #[serde(default)]
+    master: Strip,
     /// Seconde réal.
     #[serde(default)]
     second: MixSetup,
@@ -81,6 +84,7 @@ impl Project {
             transition: session.mixes[0].transition,
             overlays: session.mixes[0].overlays,
             multiview: session.multiview.clone(),
+            master: session.mixes[0].master,
             second: session.mixes[1],
             view: session.view,
             take_fade: session.take_fade,
@@ -152,9 +156,13 @@ impl Project {
         for i in &self.inputs {
             engine.send(Command::Configure(i.id, Box::new(i.config.clone())));
         }
-        let mixes = [MixSetup { transition: self.transition, overlays: self.overlays }, self.second];
+        let mixes = [
+            MixSetup { transition: self.transition, overlays: self.overlays, master: self.master },
+            self.second,
+        ];
         for (n, m) in mixes.iter().enumerate() {
             engine.mix(n, Mix::SetTransition(m.transition));
+            engine.mix(n, Mix::SetMaster(m.master));
             for (i, o) in m.overlays.iter().enumerate() {
                 engine.mix(n, Mix::SetOverlay(i, *o));
             }
@@ -206,6 +214,7 @@ mod tests {
             transition: TransitionConfig { kind: TransitionKind::Push, ..Default::default() },
             overlays: Default::default(),
             multiview: Multiview::default(),
+            master: Strip { gain_db: -4.5, ..Default::default() },
             second: MixSetup {
                 transition: TransitionConfig { duration_ms: 1234, ..Default::default() },
                 ..Default::default()
@@ -222,7 +231,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vieux.reallive");
         let mut json = serde_json::to_value(sample("a.mp4".into())).unwrap();
-        for new in ["second", "view", "take_fade", "outputs"] {
+        for new in ["second", "master", "view", "take_fade", "outputs"] {
             json.as_object_mut().unwrap().remove(new).unwrap();
         }
         std::fs::write(&path, json.to_string()).unwrap();

@@ -1,10 +1,13 @@
 use crate::input::{Input, InputInfo, add_scene, find, scene};
 use crate::mixer::{Mix, MixInfo, Mixer};
 use crate::model::{InputConfig, InputId, MIXES, Playlist, Route, SourceSpec};
+use crate::model::{Listen, SpeakerConfig};
 use crate::playlist::ListPlayer;
 use crate::pressure::Pressure;
 use crate::sender::{Outgoing, Sending, SendingStatus};
+use crate::sound::{Sound, SpeakerStatus};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
+use rl_audio::Frame;
 use rl_core::{MemoryBudget, Rolling, Tick, Ticker, VideoFormat};
 use rl_gpu::{Compositor, Draw, Target};
 use rl_media::Player;
@@ -57,6 +60,10 @@ pub enum Command {
     /// Vaut pour les vidéos ouvertes ensuite.
     SetHardwareDecoding(bool),
     ResetStats,
+    /// Cartes son et ce qu'on y entend.
+    SetSpeakers(Vec<SpeakerConfig>),
+    /// Copie d'un son, bloc par bloc, jusqu'à ce que le destinataire disparaisse.
+    Tap(Listen, Sender<Vec<Frame>>),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -87,6 +94,7 @@ pub struct Snapshot {
     /// Entrées envoyées telles quelles vers une sortie.
     pub feeds: Vec<(InputId, Target)>,
     pub sending: Vec<SendingStatus>,
+    pub speakers: Vec<SpeakerStatus>,
     pub inputs: Vec<InputInfo>,
     pub stats: Stats,
 }
@@ -199,6 +207,7 @@ struct Worker {
     routes: Vec<Route>,
     feeds: Vec<(InputId, Target)>,
     sending: Vec<Outgoing>,
+    sound: Sound,
     /// Image des sorties sans source.
     black: Target,
     monitoring: bool,
@@ -232,6 +241,7 @@ impl Worker {
             routes: Vec::new(),
             feeds: Vec::new(),
             sending: Vec::new(),
+            sound: Sound::default(),
             black,
             monitoring: false,
             inputs: Vec::new(),
@@ -269,6 +279,8 @@ impl Worker {
             // est perdue : elles ne ralentissent jamais.
             let dt = self.format.rate.time_of(tick.skipped + 1);
             self.advance(dt);
+            // Avant l'image : une carte graphique débordée ne coupe jamais le son.
+            self.sound.run(self.format.rate, tick.skipped + 1, &mut self.inputs, &mut self.mixes);
             if self.comp.ready() {
                 self.render(tick);
                 self.stats.frames += 1;
@@ -384,6 +396,7 @@ impl Worker {
                 let window = format.rate.fps().round() as usize;
                 self.ticker = Ticker::new(format.rate);
                 self.format = format;
+                self.sound.restart();
                 self.mixes.iter_mut().for_each(|m| m.resize(&self.comp, format));
                 self.feeds.clear();
                 self.black = self.comp.create_target(format.width, format.height);
@@ -412,6 +425,8 @@ impl Worker {
             Command::Seek(id, to) => self.with_player(id, |p| p.seek(to)),
             Command::SetBudget(bytes) => self.budget.set_limit(bytes),
             Command::SetHardwareDecoding(on) => self.hardware = on,
+            Command::SetSpeakers(list) => self.sound.set_speakers(list),
+            Command::Tap(from, to) => self.sound.tap(from, to),
             Command::ResetStats => {
                 self.stats.dropped = 0;
                 self.stats.frames = 0;
@@ -542,6 +557,7 @@ impl Worker {
             mixes: std::array::from_fn(|n| self.mixes[n].info()),
             feeds: self.feeds.clone(),
             sending: self.sending.iter().map(Outgoing::status).collect(),
+            speakers: self.sound.status(),
             inputs: self.inputs.iter().map(Input::info).collect(),
             stats: self.stats,
         }

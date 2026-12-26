@@ -14,6 +14,7 @@ mod ndi;
 mod output;
 mod player;
 mod screen;
+mod sound;
 mod web;
 
 pub use capture::{CaptureDevice, CaptureMode, CaptureSpec, Driver, devices, modes};

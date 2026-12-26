@@ -203,7 +203,10 @@ impl Inspector {
                         // Image brute, sans calques, pour viser juste.
                         self.pipette = Some(id);
                         session.mix(engine, Mix::Preview(Some(id)));
-                        engine.send(Command::Configure(id, Box::default()));
+                        // L'image brute, mais toujours le même son.
+                        let sound = session.items.iter().find(|i| i.id == id).map(|i| i.config.sound);
+                        let raw = InputConfig { sound: sound.unwrap_or_default(), ..Default::default() };
+                        engine.send(Command::Configure(id, Box::new(raw)));
                     }
                 }
             });

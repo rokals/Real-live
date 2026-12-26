@@ -1,5 +1,6 @@
 //! La rangée d'entrées : vignettes, commandes de lecture, ajout de fichiers.
 use crate::capture::{CaptureDialog, Live};
+use crate::console;
 use crate::files::{Files, Kind};
 use crate::i18n::t;
 use crate::icons::{self, Icon};
@@ -115,7 +116,7 @@ pub fn show(
     }
 }
 
-/// Pied de vignette : seules les vidéos ont des commandes de lecture.
+/// Pied de vignette : vidéos et sons ont des commandes de lecture.
 fn footer(ui: &mut egui::Ui, engine: &Engine, id: InputId, media: &Status, rect: Rect) {
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 2.0))).id_salt(id));
     ui.horizontal_centered(|ui| {
@@ -131,7 +132,7 @@ fn footer(ui: &mut egui::Ui, engine: &Engine, id: InputId, media: &Status, rect:
                 return;
             }
         };
-        if info.kind != MediaKind::Video {
+        if info.kind == MediaKind::Image {
             still_footer(ui, info);
             return;
         }
@@ -205,6 +206,10 @@ fn tile(
     };
     if let Some(color) = tally {
         p.rect_stroke(rect, theme::RADIUS, Stroke::new(3.0, color), StrokeKind::Inside);
+    }
+    if let Some(level) = input.level {
+        let bars = Rect::from_min_size(top.right_top() + vec2(-9.0, 30.0), vec2(6.0, top.height() - 34.0));
+        console::meter_bars(p, bars, level);
     }
     if snap.mixes[1].enabled {
         // Dans quel programme elle passe.
@@ -368,16 +373,9 @@ fn live_footer(ui: &mut egui::Ui, id: InputId, live: &LiveStatus, rect: Rect) {
 
 /// Pied d'une image ou d'un son : sa nature et ce qu'il y a à en savoir.
 fn still_footer(ui: &mut egui::Ui, info: &MediaInfo) {
-    let (icon, text) = match info.kind {
-        MediaKind::Audio => (Icon::Sound, format!("{}  {}", t("Son", "Sound"), clock(info.duration))),
-        _ => (Icon::Image, format!("Image  {}×{}", info.width, info.height)),
-    };
     let (rect, _) = ui.allocate_exact_size(vec2(14.0, 12.0), Sense::hover());
-    icons::draw(ui.painter(), rect, icon, theme::MUTED);
-    let label = ui.label(RichText::new(text).color(theme::MUTED).size(11.0));
-    if info.kind == MediaKind::Audio {
-        label.on_hover_text(t("La lecture du son arrive en 0.4.0", "Sound playback comes in 0.4.0"));
-    }
+    icons::draw(ui.painter(), rect, Icon::Image, theme::MUTED);
+    ui.label(RichText::new(format!("Image  {}×{}", info.width, info.height)).color(theme::MUTED).size(11.0));
 }
 
 /// `1:05` ou `1:02:03`.

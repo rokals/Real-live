@@ -40,6 +40,37 @@ impl SourceSpec {
     }
 }
 
+/// Tranche de console.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Strip {
+    pub gain_db: f32,
+    pub mute: bool,
+    /// Le son s'entend quand l'image est à l'antenne, et suit ses fondus.
+    pub follow: bool,
+    /// Programmes où il s'entend en permanence, s'il ne suit pas l'image.
+    pub sends: [bool; MIXES],
+}
+
+impl Default for Strip {
+    fn default() -> Self {
+        Self { gain_db: 0.0, mute: false, follow: true, sends: [true; MIXES] }
+    }
+}
+
+/// Ce que l'on écoute sur une carte son.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Listen {
+    Program(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeakerConfig {
+    /// Carte son ; absente, celle choisie dans le système.
+    pub device: Option<String>,
+    pub from: Listen,
+}
+
 /// Nombre de réals indépendantes.
 pub const MIXES: usize = 2;
 
@@ -211,6 +242,7 @@ pub struct InputConfig {
     pub key: Key,
     /// Du fond vers l'avant.
     pub layers: Vec<Layer>,
+    pub sound: Strip,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

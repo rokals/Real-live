@@ -4,11 +4,12 @@ members = ["crates/*", "app"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.4.2"
+version = "0.5.0"
 edition = "2024"
 
 [workspace.dependencies]
 rl-aja = { path = "crates/rl-aja" }
+rl-audio = { path = "crates/rl-audio" }
 rl-core = { path = "crates/rl-core" }
 rl-gpu = { path = "crates/rl-gpu" }
 rl-engine = { path = "crates/rl-engine" }

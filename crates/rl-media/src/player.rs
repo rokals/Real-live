@@ -1,5 +1,7 @@
 use crate::decoder;
 use crate::frame::VideoFrame;
+use crate::sound::Track;
+use rl_audio::Frame;
 use rl_core::{MemoryBudget, Permit};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -98,8 +100,10 @@ pub struct Player {
     next_seek: Option<f64>,
     clock: f64,
     position: f64,
+    shown_start: f64,
     shown_end: f64,
     late: u64,
+    sound: Track,
 }
 
 impl Player {
@@ -121,6 +125,7 @@ impl Player {
             wake: Condvar::new(),
             budget,
         });
+        let sound = Track::open(path.clone());
         let worker = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("décodage".into())
@@ -138,8 +143,10 @@ impl Player {
             next_seek: None,
             clock: 0.0,
             position: 0.0,
+            shown_start: 0.0,
             shown_end: 0.0,
             late: 0,
+            sound,
         }
     }
 
@@ -154,17 +161,23 @@ impl Player {
 
     pub fn set_looping(&mut self, looping: bool) {
         self.looping = looping;
+        self.sound.set_looping(looping);
         self.shared.state.lock().unwrap().looping = looping;
         self.shared.wake.notify_all();
     }
 
     pub fn seek(&mut self, to: f64) {
-        if !self.is_video() {
+        if !self.is_video() && !self.is_sound() {
             return;
         }
         let to = to.max(0.0);
         self.ended = false;
         self.position = to;
+        self.sound.cue(to);
+        if self.is_sound() {
+            self.clock = to;
+            return;
+        }
         if self.waiting_first && self.info.is_some() {
             // Une recherche est en cours : on la laisse aboutir. Pendant un
             // glissement rapide, l'image suit au lieu de rester figée.
@@ -197,6 +210,11 @@ impl Player {
             }
         }
         self.waiting_first |= std::mem::take(&mut s.resync);
+        if self.is_sound() {
+            drop(s);
+            self.advance_sound(dt);
+            return None;
+        }
         if !self.waiting_first && !self.is_video() {
             return None;
         }
@@ -231,12 +249,48 @@ impl Player {
         let q = shown?;
         self.shared.wake.notify_all();
         self.position = q.time;
-        self.shown_end = q.end;
+        (self.shown_start, self.shown_end) = (q.start, q.end);
         if let Some(to) = self.next_seek.take() {
             self.position = to;
             self.seek_now(to);
         }
         Some(q.frame)
+    }
+
+    /// Un fichier son n'a pas d'image pour donner le temps : il compte lui-même.
+    fn advance_sound(&mut self, dt: f64) {
+        if self.playing {
+            self.clock += dt;
+        }
+        let duration = self.info.as_ref().map_or(0.0, |i| i.duration);
+        if self.playing && duration > 0.0 && self.clock >= duration {
+            if self.looping {
+                self.clock -= duration;
+            } else {
+                self.clock = duration;
+                (self.playing, self.ended) = (false, true);
+            }
+        }
+        self.position = self.clock;
+    }
+
+    /// Son qui accompagne l'image montrée. Rend faux si tout est silencieux.
+    pub fn sound(&mut self, out: &mut [Frame]) -> bool {
+        let at = if self.is_sound() {
+            self.clock
+        } else {
+            self.position + (self.clock - self.shown_start).max(0.0)
+        };
+        let playing = self.playing && (self.is_sound() || !self.waiting_first);
+        self.sound.read(playing.then_some(at), out)
+    }
+
+    pub fn has_sound(&self) -> bool {
+        self.sound.present()
+    }
+
+    fn is_sound(&self) -> bool {
+        self.info.as_ref().is_some_and(|i| i.kind == MediaKind::Audio)
     }
 
     /// Vrai aussi tant que le fichier n'est pas encore ouvert.
@@ -251,7 +305,7 @@ impl Player {
     pub fn status(&self) -> Status {
         Status {
             phase: self.shared.state.lock().unwrap().phase.clone(),
-            playing: self.playing && self.is_video(),
+            playing: self.playing && (self.is_video() || self.is_sound()),
             looping: self.looping,
             ended: self.ended,
             position: self.position,

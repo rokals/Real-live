@@ -1,5 +1,7 @@
 use crate::model::{InputConfig, InputId, MIXES, SourceSpec};
 use crate::playlist::{ListPlayer, ListStatus};
+use crate::sound::Channel;
+use rl_audio::{Frame, Level};
 use rl_core::MemoryBudget;
 use rl_gpu::{Compositor, Draw, Fill, SourceTexture, Target};
 use rl_media::{Live, LiveStatus, MediaKind, Player, Status, VideoFrame};
@@ -21,6 +23,8 @@ pub struct InputInfo {
     pub on_air: bool,
     /// Visible dans chacun des programmes.
     pub programs: [bool; MIXES],
+    /// Niveau après réglage ; absent tant qu'elle n'a fait aucun son.
+    pub level: Option<Level>,
     /// Rapport de l'image, une fois connu.
     pub aspect: Option<f32>,
 }
@@ -35,6 +39,7 @@ pub(crate) struct Input {
     live: Option<Live>,
     pub on_air: bool,
     pub programs: [bool; MIXES],
+    pub channel: Channel,
     /// Image la plus récente, pas encore envoyée au GPU.
     pending: Option<VideoFrame>,
     texture: Option<SourceTexture>,
@@ -71,6 +76,7 @@ impl Input {
             player,
             on_air: false,
             programs: [false; MIXES],
+            channel: Channel::default(),
             pending: None,
             texture: None,
         }
@@ -86,6 +92,18 @@ impl Input {
         if let Some(frame) = self.live.as_mut().and_then(Live::advance) {
             self.pending = Some(frame);
         }
+    }
+
+    /// Son de l'image montrée. Rend faux si tout est silencieux.
+    pub fn sound(&mut self, out: &mut [Frame]) -> bool {
+        if let Some(p) = &mut self.player {
+            return p.sound(out);
+        }
+        self.list.as_mut().is_some_and(|l| l.sound(out))
+    }
+
+    fn has_sound(&self) -> bool {
+        self.player.as_ref().is_some_and(Player::has_sound)
     }
 
     pub fn set_tally(&self, program: bool, preview: bool) {
@@ -149,6 +167,7 @@ impl Input {
             media: self.player.as_ref().map(Player::status),
             on_air: self.on_air,
             programs: self.programs,
+            level: (self.channel.heard || self.has_sound()).then(|| self.channel.level()),
             aspect: match &live {
                 Some(l) => Some(l.aspect),
                 None if self.list.is_some() => self.list.as_ref().and_then(ListPlayer::aspect),

@@ -47,7 +47,7 @@ Avant l'audio : le son devra savoir quel programme il suit.
 
 ## Phase 5 — Audio et diffusion (0.5.x)
 
-- [ ] **0.5.0** Moteur audio, son des vidéos, synchro image/son, vumètres
+- [x] **0.5.0** Moteur audio, son des vidéos, synchro image/son, vumètres
 - [ ] **0.5.1** Entrées son (cartes, ASIO sous Windows)
 - [ ] **0.5.2** Bus et masters, solo, mute, son suivant l'image de chaque réal
 - [ ] **0.5.3** Égaliseur, compresseur, porte, limiteur, retard

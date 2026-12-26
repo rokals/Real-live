@@ -2,7 +2,7 @@
 use crate::i18n::t;
 use crate::theme;
 use eframe::egui::{self, Rect, RichText, Sense, Shape, Stroke, pos2, vec2};
-use rl_engine::{Command, DEFAULT_BUDGET, Engine, Snapshot, VideoFormat};
+use rl_engine::{Command, DEFAULT_BUDGET, Engine, Listen, Snapshot, SpeakerConfig, VideoFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,8 @@ pub struct Settings {
     pub hardware_decoding: bool,
     /// Projets récents, du plus neuf au plus vieux.
     pub recent: Vec<PathBuf>,
+    /// Cartes son : elles dépendent de la machine, pas du projet.
+    pub speakers: Vec<SpeakerConfig>,
 }
 
 impl Default for Settings {
@@ -28,6 +30,7 @@ impl Default for Settings {
             budget_mb: DEFAULT_BUDGET >> 20,
             hardware_decoding: false,
             recent: Vec::new(),
+            speakers: vec![SpeakerConfig { device: None, from: Listen::Program(0) }],
         }
     }
 }
@@ -61,6 +64,7 @@ impl Settings {
         engine.send(Command::SetFormat(self.format));
         engine.send(Command::SetBudget(self.budget_mb << 20));
         engine.send(Command::SetHardwareDecoding(self.hardware_decoding));
+        engine.send(Command::SetSpeakers(self.speakers.clone()));
     }
 }
 

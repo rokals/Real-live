@@ -1,4 +1,5 @@
 use crate::capture::CaptureDialog;
+use crate::console::{self, Console};
 use crate::files::{self, Choice, Files};
 use crate::i18n::t;
 use crate::inputs;
@@ -37,6 +38,7 @@ pub struct App {
     capture: CaptureDialog,
     multiview: bool,
     outputs: Outputs,
+    console: Console,
     /// Fichier du projet ouvert, et son contenu tel qu'enregistré.
     path: Option<PathBuf>,
     saved: Project,
@@ -108,6 +110,7 @@ impl App {
             files: Files::default(),
             capture: CaptureDialog::default(),
             multiview: false,
+            console: Console::default(),
             path: None,
             saved,
             asking: None,
@@ -169,6 +172,13 @@ impl App {
                 let label = egui::Button::selectable(self.multiview, "Multiview");
                 if ui.add(label).clicked() {
                     self.multiview = !self.multiview;
+                }
+                let mut sound = egui::Button::selectable(self.console.open, t("Son", "Sound"));
+                if let Some(c) = console::alert(snap) {
+                    sound = sound.fill(c.gamma_multiply(0.6));
+                }
+                if ui.add(sound).clicked() {
+                    self.console.toggle(ui.ctx());
                 }
                 self.outputs.button(ui, &self.session);
                 // Petite fenêtre : les mesures restent dans les réglages.
@@ -475,6 +485,13 @@ impl eframe::App for App {
             egui::Panel::right("inspector").resizable(false).exact_size(310.0).show(ui, |ui| {
                 ui.add_space(6.0);
                 self.inspector.show(ui, &self.engine, &mut self.session, &snap, &self.files);
+            });
+        }
+        if self.console.open {
+            let panel = egui::Panel::right("console").resizable(true).default_size(300.0);
+            panel.size_range(160.0..=900.0).show(ui, |ui| {
+                ui.add_space(6.0);
+                self.console.show(ui, &self.engine, &mut self.session, &snap, &mut self.settings);
             });
         }
         let background = egui::Frame::new().fill(theme::BG).inner_margin(12.0);

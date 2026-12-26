@@ -1,0 +1,170 @@
+//! Mixage du son, un bloc par image : ce que l'on entend accompagne toujours
+//! exactement ce que l'on voit, quelle que soit la sortie.
+use crate::input::Input;
+use crate::mixer::Mixer;
+use crate::model::{Listen, MIXES, SpeakerConfig, Strip};
+use crossbeam_channel::Sender;
+use rl_audio::{Frame, Level, Meter, RATE, SILENCE, Speaker, SpeakerState, gain};
+use rl_core::FrameRate;
+
+/// Au-delà, le moteur a été gelé : inutile de rattraper tout ce silence.
+const LONGEST: usize = RATE as usize / 4;
+
+/// Tranche d'une entrée : ses niveaux du moment, lissés d'un bloc à l'autre.
+#[derive(Default)]
+pub(crate) struct Channel {
+    gain: f32,
+    sends: [f32; MIXES],
+    meter: Meter,
+    /// A déjà fait du bruit : sa tranche mérite d'être montrée.
+    pub heard: bool,
+    block: Vec<Frame>,
+}
+
+impl Channel {
+    pub fn level(&self) -> Level {
+        self.meter.level()
+    }
+}
+
+/// Sortie d'une réal.
+#[derive(Default)]
+pub(crate) struct Master {
+    pub config: Strip,
+    gain: f32,
+    meter: Meter,
+    block: Vec<Frame>,
+}
+
+impl Master {
+    pub fn level(&self) -> Level {
+        self.meter.level()
+    }
+
+    pub fn block(&self) -> &[Frame] {
+        &self.block
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpeakerStatus {
+    pub state: SpeakerState,
+    /// Coupures depuis l'ouverture.
+    pub cuts: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Sound {
+    /// Images écoulées et échantillons produits depuis le dernier changement de format.
+    ticks: u64,
+    done: u64,
+    speakers: Vec<(SpeakerConfig, Speaker)>,
+    taps: Vec<(Listen, Sender<Vec<Frame>>)>,
+}
+
+/// Ajoute `from` à `to` en passant sans à-coup d'un niveau à l'autre.
+fn add(to: &mut [Frame], from: &[Frame], (start, end): (f32, f32)) {
+    if start == 0.0 && end == 0.0 {
+        return;
+    }
+    let step = (end - start) / to.len().max(1) as f32;
+    let mut level = start;
+    for (t, f) in to.iter_mut().zip(from) {
+        level += step;
+        t[0] += f[0] * level;
+        t[1] += f[1] * level;
+    }
+}
+
+fn scale(block: &mut [Frame], (start, end): (f32, f32)) {
+    let step = (end - start) / block.len().max(1) as f32;
+    let mut level = start;
+    for f in block {
+        level += step;
+        *f = f.map(|v| v * level);
+    }
+}
+
+impl Sound {
+    pub fn set_speakers(&mut self, wanted: Vec<SpeakerConfig>) {
+        let mut old = std::mem::take(&mut self.speakers);
+        for config in wanted {
+            // Changer ce qu'écoute une carte ne la coupe pas.
+            let speaker = match old.iter().position(|o| o.0.device == config.device) {
+                Some(n) => old.swap_remove(n).1,
+                None => Speaker::open(config.device.clone()),
+            };
+            self.speakers.push((config, speaker));
+        }
+    }
+
+    pub fn tap(&mut self, from: Listen, to: Sender<Vec<Frame>>) {
+        self.taps.push((from, to));
+    }
+
+    pub fn restart(&mut self) {
+        (self.ticks, self.done) = (0, 0);
+    }
+
+    pub fn status(&self) -> Vec<SpeakerStatus> {
+        self.speakers.iter().map(|(_, s)| SpeakerStatus { state: s.state(), cuts: s.cuts() }).collect()
+    }
+
+    /// Mixe le son des `ticks` images qui viennent de passer.
+    pub fn run(&mut self, rate: FrameRate, ticks: u64, inputs: &mut [Input], mixers: &mut [Mixer; MIXES]) {
+        self.ticks += ticks;
+        // Compté depuis le début : même en 59,94, pas un échantillon ne se perd.
+        let until = (self.ticks as u128 * RATE as u128 * rate.den as u128 / rate.num as u128) as u64;
+        let count = ((until - self.done) as usize).min(LONGEST);
+        self.done = until;
+        let levels: [_; MIXES] = std::array::from_fn(|n| mixers[n].sound_levels(inputs));
+        for m in mixers.iter_mut() {
+            m.master.block.clear();
+            m.master.block.resize(count, SILENCE);
+        }
+        for i in inputs {
+            let config = i.config.sound;
+            let mut block = std::mem::take(&mut i.channel.block);
+            block.resize(count, SILENCE);
+            let sounding = i.sound(&mut block);
+            let picture = i.has_picture();
+            let c = &mut i.channel;
+            c.heard |= sounding;
+            let target = gain(config.gain_db);
+            if sounding {
+                scale(&mut block, (c.gain, target));
+            }
+            c.gain = target;
+            c.meter.feed(&block);
+            for (n, m) in mixers.iter_mut().enumerate() {
+                // Un son sans image n'est jamais « à l'antenne » : il suit ses envois.
+                let level = match (config.mute, config.follow && picture) {
+                    (true, _) => 0.0,
+                    (_, true) => levels[n].get(&i.id).copied().unwrap_or(0.0),
+                    _ => config.sends[n] as u8 as f32,
+                };
+                if sounding {
+                    add(&mut m.master.block, &block, (c.sends[n], level));
+                }
+                c.sends[n] = level;
+            }
+            c.block = block;
+        }
+        for m in mixers.iter_mut() {
+            let config = m.master.config;
+            let target = if config.mute { 0.0 } else { gain(config.gain_db) * m.light() };
+            let ramp = (m.master.gain, target);
+            scale(&mut m.master.block, ramp);
+            m.master.gain = target;
+            let Master { meter, block, .. } = &mut m.master;
+            meter.feed(block);
+        }
+        let listen = |from: Listen| match from {
+            Listen::Program(n) => mixers.get(n).map_or(&[][..], |m| m.master.block()),
+        };
+        for (config, speaker) in &self.speakers {
+            speaker.push(listen(config.from));
+        }
+        self.taps.retain(|(from, to)| to.send(listen(*from).to_vec()).is_ok());
+    }
+}

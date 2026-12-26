@@ -1,0 +1,343 @@
+//! Console son : une tranche par entrée, un master par réal.
+use crate::i18n::t;
+use crate::session::{Session, View};
+use crate::settings::Settings;
+use crate::theme;
+use eframe::egui::{self, Align, Color32, Id, Layout, Rect, RichText, Sense, Stroke, pos2, vec2};
+use rl_engine::{Engine, Level, Listen, MIXES, Snapshot, SpeakerConfig, SpeakerState, Strip, audio};
+use std::sync::mpsc::{Receiver, channel};
+
+const WIDTH: f32 = 64.0;
+
+#[derive(Default)]
+pub struct Console {
+    pub open: bool,
+    devices: Vec<audio::Device>,
+    search: Option<Receiver<Vec<audio::Device>>>,
+}
+
+impl Console {
+    pub fn toggle(&mut self, ctx: &egui::Context) {
+        self.open = !self.open;
+        if self.open {
+            self.search(ctx);
+        }
+    }
+
+    fn search(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(audio::speakers());
+            ctx.request_repaint();
+        });
+        self.search = Some(rx);
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        engine: &Engine,
+        session: &mut Session,
+        snap: &Snapshot,
+        settings: &mut Settings,
+    ) {
+        if let Some(found) = self.search.as_ref().and_then(|s| s.try_recv().ok()) {
+            self.devices = found;
+            self.search = None;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("Son", "Sound")).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.speakers(ui, session, snap, settings);
+            });
+        });
+        ui.separator();
+        let dual = snap.mixes[1].enabled;
+        egui::ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for n in 0..if dual { MIXES } else { 1 } {
+                    let name = if dual { format!("MASTER {}", n + 1) } else { "MASTER".into() };
+                    let mut strip = session.mixes[n].master;
+                    channel_strip(
+                        ui,
+                        Id::unique(("master", n)),
+                        &name,
+                        snap.mixes[n].level,
+                        &mut strip,
+                        None,
+                    );
+                    session.set_master(engine, n, strip);
+                }
+                let sounding = |id| snap.inputs.iter().find(|i| i.id == id);
+                let mut any = false;
+                for index in 0..session.items.len() {
+                    let item = &session.items[index];
+                    let Some(info) = sounding(item.id) else { continue };
+                    let Some(level) = info.level else { continue };
+                    any = true;
+                    let picture =
+                        info.media.as_ref().and_then(|m| m.info.as_ref()).is_none_or(|i| i.width > 0);
+                    let mut config = item.config.clone();
+                    let (id, name) = (item.id, format!("{}  {}", index + 1, item.name));
+                    let sends = Sends { dual, picture };
+                    channel_strip(ui, Id::unique(id), &name, level, &mut config.sound, Some(sends));
+                    session.configure(engine, id, config);
+                }
+                if !any {
+                    ui.vertical(|ui| {
+                        ui.set_width(170.0);
+                        ui.add_space(12.0);
+                        ui.colored_label(
+                            theme::MUTED,
+                            t(
+                                "Les entrées qui ont du son apparaîtront ici.",
+                                "Inputs with sound will show up here.",
+                            ),
+                        );
+                    });
+                }
+            });
+        });
+    }
+
+    /// Choix de la carte son et de ce qu'on y écoute.
+    fn speakers(&mut self, ui: &mut egui::Ui, session: &Session, snap: &Snapshot, settings: &mut Settings) {
+        let title = match snap.speakers.first().map(|s| &s.state) {
+            None => (t("Aucune écoute", "No speakers").to_string(), theme::MUTED),
+            Some(SpeakerState::Playing(name)) => (name.clone(), theme::TEXT),
+            Some(SpeakerState::Opening) => (t("Ouverture…", "Opening…").into(), theme::MUTED),
+            Some(SpeakerState::Failed(_)) => (t("Carte son absente", "No sound card").into(), theme::WARN),
+        };
+        let r = ui.menu_button(RichText::new(short(&title.0, 24)).color(title.1), |ui| {
+            ui.set_min_width(220.0);
+            ui.colored_label(theme::MUTED, t("Écouter sur", "Listen on"));
+            let current = settings.speakers.first().cloned();
+            let device = current.as_ref().map(|c| c.device.clone());
+            let from = current.as_ref().map_or(Listen::Program(0), |c| c.from);
+            let mut choices = vec![
+                (None, t("Aucune carte", "No device").to_string()),
+                (Some(None), t("Carte par défaut du système", "System default").to_string()),
+            ];
+            choices.extend(self.devices.iter().map(|d| (Some(Some(d.id.clone())), d.name.clone())));
+            for (value, label) in choices {
+                if ui.selectable_label(device == value, label).clicked() {
+                    settings.speakers =
+                        value.map(|device| SpeakerConfig { device, from }).into_iter().collect();
+                }
+            }
+            if session.view != View::Single && current.is_some() {
+                ui.separator();
+                for n in 0..MIXES {
+                    let label = format!("{} {}", t("Programme", "Program"), n + 1);
+                    if ui.selectable_label(from == Listen::Program(n), label).clicked() {
+                        settings.speakers[0].from = Listen::Program(n);
+                    }
+                }
+            }
+        });
+        if let Some(s) = snap.speakers.first() {
+            let text = match &s.state {
+                SpeakerState::Failed(e) => e.clone(),
+                _ => format!("{} : {}", t("Coupures", "Dropouts"), s.cuts),
+            };
+            r.response.on_hover_text(text);
+        }
+    }
+}
+
+/// Ce que l'on peut régler en plus sur une entrée.
+struct Sends {
+    dual: bool,
+    /// Elle a une image, que le son peut suivre.
+    picture: bool,
+}
+
+fn short(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.into();
+    }
+    text.chars().take(most - 1).chain(['…']).collect()
+}
+
+/// Hauteur du fader pour un gain : 0 dB aux trois quarts, plus fin autour.
+fn position(db: f32) -> f32 {
+    if db >= -12.0 { 0.75 + db / 48.0 } else { ((db + 60.0) / 96.0).max(0.0) }
+}
+
+fn value(position: f32) -> f32 {
+    let p = position.clamp(0.0, 1.0);
+    if p >= 0.5 { (p - 0.75) * 48.0 } else { p * 96.0 - 60.0 }
+}
+
+fn gain_text(db: f32) -> String {
+    if db <= -60.0 {
+        "-∞".into()
+    } else if db.abs() < 0.05 {
+        "0.0".into()
+    } else {
+        format!("{db:+.1}")
+    }
+}
+
+fn channel_strip(
+    ui: &mut egui::Ui,
+    id: Id,
+    name: &str,
+    level: Level,
+    strip: &mut Strip,
+    sends: Option<Sends>,
+) {
+    ui.push_id(id, |ui| {
+        ui.vertical(|ui| {
+            ui.set_width(WIDTH);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().button_padding = vec2(2.0, 2.0);
+            let title = RichText::new(name).size(11.0).strong();
+            ui.add_sized(vec2(WIDTH, 16.0), egui::Label::new(title).truncate()).on_hover_text(name);
+            let height = (ui.available_height() - 84.0).max(90.0);
+            let (area, r) = ui.allocate_exact_size(vec2(WIDTH, height), Sense::click_and_drag());
+            fader(ui, area, &r, level, strip);
+            let color = if strip.gain_db > 0.05 { theme::WARN } else { theme::MUTED };
+            let text = RichText::new(gain_text(strip.gain_db)).monospace().size(11.0).color(color);
+            ui.add_sized(vec2(WIDTH, 14.0), egui::Label::new(text));
+            let mute = egui::Button::new(RichText::new(t("MUET", "MUTE")).size(11.0)).fill(if strip.mute {
+                theme::WARN.gamma_multiply(0.6)
+            } else {
+                theme::CARD
+            });
+            if ui.add_sized(vec2(WIDTH, 22.0), mute).clicked() {
+                strip.mute = !strip.mute;
+            }
+            if let Some(s) = sends {
+                follow(ui, strip, &s);
+            }
+        });
+    });
+}
+
+/// Son qui suit l'image, ou envoyé en permanence aux programmes choisis.
+fn follow(ui: &mut egui::Ui, strip: &mut Strip, s: &Sends) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let on = |b: bool| if b { theme::ACCENT.gamma_multiply(0.6) } else { theme::CARD };
+        let count = s.picture as usize + if s.dual { MIXES } else { 1 };
+        let size = vec2((WIDTH - 2.0 * (count - 1) as f32) / count as f32, 22.0);
+        let small = |text: String| RichText::new(text).size(11.0);
+        if s.picture {
+            let hint =
+                t("Suit l'image : fondus et coupes compris", "Follows the picture, fades and cuts included");
+            let b = egui::Button::new(small(t("Suit", "AFV").into())).fill(on(strip.follow));
+            if ui.add_sized(size, b).on_hover_text(hint).clicked() {
+                strip.follow = true;
+            }
+        }
+        let free = !strip.follow || !s.picture;
+        for n in 0..if s.dual { MIXES } else { 1 } {
+            let text = if s.dual { (n + 1).to_string() } else { "ON".into() };
+            let hint = t("Toujours envoyé à ce programme", "Always sent to this program");
+            let b = egui::Button::new(small(text)).fill(on(free && strip.sends[n]));
+            if ui.add_sized(size, b).on_hover_text(hint).clicked() {
+                if free {
+                    strip.sends[n] = !strip.sends[n];
+                } else {
+                    // Quitter le suivi : seulement ce programme, pas les deux par surprise.
+                    strip.sends = std::array::from_fn(|i| i == n);
+                }
+                strip.follow = false;
+            }
+        }
+    });
+}
+
+fn fader(ui: &egui::Ui, area: Rect, r: &egui::Response, level: Level, strip: &mut Strip) {
+    r.widget_info(|| egui::WidgetInfo::slider(true, strip.gain_db as f64, t("Niveau", "Level")));
+    let track = area.shrink2(vec2(0.0, 9.0));
+    let y = |p: f32| track.bottom() - p * track.height();
+    if r.double_clicked() {
+        strip.gain_db = 0.0;
+    } else if r.dragged() {
+        // Glissement relatif : attraper le bouton de travers ne fait rien sauter,
+        // et Maj affine.
+        let fine = if ui.input(|i| i.modifiers.shift) { 0.2 } else { 1.0 };
+        let moved = position(strip.gain_db) - r.drag_delta().y / track.height() * fine;
+        strip.gain_db = value(moved);
+    }
+    let p = ui.painter();
+    let meter =
+        Rect::from_min_max(pos2(area.left() + 6.0, track.top()), pos2(area.left() + 24.0, track.bottom()));
+    meter_bars(p, meter, level);
+    let x = area.left() + 44.0;
+    for db in [12.0, 6.0, 0.0, -6.0, -12.0, -24.0, -40.0] {
+        let color = if db == 0.0 { theme::MUTED } else { theme::CARD_HOVER };
+        p.line_segment(
+            [pos2(x - 8.0, y(position(db))), pos2(x + 8.0, y(position(db)))],
+            Stroke::new(1.0, color),
+        );
+    }
+    p.rect_filled(Rect::from_x_y_ranges(x - 1.5..=x + 1.5, track.y_range()), 2, theme::BG);
+    let knob = Rect::from_center_size(pos2(x, y(position(strip.gain_db))), vec2(24.0, 14.0));
+    let fill = if r.hovered() || r.dragged() { theme::TEXT } else { theme::MUTED };
+    p.rect_filled(knob, 3, fill);
+    p.line_segment([knob.left_center(), knob.right_center()], Stroke::new(1.5, theme::BG));
+}
+
+/// Deux barres, de −60 à 0 dBFS : le corps est la moyenne, le trait la crête.
+pub fn meter_bars(p: &egui::Painter, area: Rect, level: Level) {
+    let height = |v: f32| ((audio::decibels(v) + 60.0) / 60.0).clamp(0.0, 1.0);
+    let width = (area.width() - 2.0) / 2.0;
+    for c in 0..2 {
+        let bar =
+            Rect::from_min_size(area.min + vec2(c as f32 * (width + 2.0), 0.0), vec2(width, area.height()));
+        p.rect_filled(bar, 1, theme::BG);
+        let y = |v: f32| bar.bottom() - v * bar.height();
+        let body = height(level.rms[c]);
+        // Orange au-dessus de −12 dBFS.
+        let limit = 0.8f32;
+        p.rect_filled(
+            Rect::from_x_y_ranges(bar.x_range(), y(body.min(limit))..=bar.bottom()),
+            1,
+            theme::PREVIEW,
+        );
+        if body > limit {
+            p.rect_filled(Rect::from_x_y_ranges(bar.x_range(), y(body)..=y(limit)), 0, theme::WARN);
+        }
+        let top = height(level.peak[c]);
+        if top > 0.0 {
+            let color = if level.clipped {
+                theme::LIVE
+            } else if top > limit {
+                theme::WARN
+            } else {
+                theme::PREVIEW
+            };
+            p.line_segment([pos2(bar.left(), y(top)), pos2(bar.right(), y(top))], Stroke::new(1.5, color));
+        }
+    }
+    if level.clipped {
+        p.rect_filled(
+            Rect::from_min_size(area.min - vec2(0.0, 4.0), vec2(area.width(), 3.0)),
+            0,
+            theme::LIVE,
+        );
+    }
+}
+
+/// Couleur du bouton de la console : alerte si un programme sature.
+pub fn alert(snap: &Snapshot) -> Option<Color32> {
+    snap.mixes.iter().any(|m| m.enabled && m.level.clipped).then_some(theme::WARN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fader_scale_goes_both_ways() {
+        for db in [-60.0, -45.0, -12.0, -3.0, 0.0, 6.0, 12.0] {
+            assert!((value(position(db)) - db).abs() < 1e-3, "{db}");
+        }
+        assert!(position(0.0) == 0.75 && position(-90.0) == 0.0 && value(2.0) == 12.0);
+    }
+}

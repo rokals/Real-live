@@ -1,5 +1,16 @@
 # Journal des versions
 
+## 0.5.0
+
+Le son.
+
+- Les vidéos et les fichiers son s'entendent, calés sur l'image
+- Le son suit l'image : fondus, coupes et fondu au noir compris, sans claquement
+- Bouton « Son » : une tranche par entrée et un master par réal, avec fader, vumètre et muet
+- Une musique, ou n'importe quelle entrée, peut rester à l'antenne quelle que soit l'image
+- Choix de la carte son et du programme écouté ; elle se rouvre toute seule si on la rebranche
+- Vumètre sur les vignettes, commandes de lecture sur les fichiers son
+
 ## 0.4.2
 
 Sorties cartes et caméra virtuelle.

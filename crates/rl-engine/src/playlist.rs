@@ -1,6 +1,7 @@
 //! Playlist et diaporama : le fichier suivant est ouvert d'avance, puis fondu
 //! dans le précédent. Jamais plus de deux fichiers ouverts à la fois.
 use crate::model::Playlist;
+use rl_audio::{Frame, SILENCE};
 use rl_core::MemoryBudget;
 use rl_gpu::{Compositor, Fill, SourceTexture};
 use rl_media::{MediaKind, Phase, Player, VideoFrame};
@@ -241,6 +242,23 @@ impl ListPlayer {
                 self.settle();
             }
         }
+    }
+
+    /// Mélange le fichier courant et, pendant le fondu, le suivant.
+    pub fn sound(&mut self, out: &mut [Frame]) -> bool {
+        let length = (self.config.fade_ms as f64 / 1000.0).max(0.001);
+        let angle = self.fade.map(|t| (t / length).min(1.0) as f32 * std::f32::consts::FRAC_PI_2);
+        let mut any = self.current.as_mut().is_some_and(|r| r.player.sound(out));
+        if let Some(angle) = angle
+            && let Some(next) = &mut self.next
+        {
+            let mut other = vec![SILENCE; out.len()];
+            any |= next.player.sound(&mut other);
+            for (a, b) in out.iter_mut().zip(other) {
+                *a = [0, 1].map(|c| a[c] * angle.cos() + b[c] * angle.sin());
+            }
+        }
+        any
     }
 
     pub fn upload(&mut self, comp: &Compositor) {

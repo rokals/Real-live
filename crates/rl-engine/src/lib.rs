@@ -8,6 +8,7 @@ mod model;
 mod playlist;
 mod pressure;
 mod sender;
+mod sound;
 mod transition;
 
 pub use engine::{Command, DEFAULT_BUDGET, Engine, Snapshot, Stats, Viewer};
@@ -15,9 +16,11 @@ pub use input::InputInfo;
 pub use mixer::{Mix, MixInfo};
 pub use model::*;
 pub use playlist::ListStatus;
+pub use rl_audio::{self as audio, Level, SpeakerState};
 pub use rl_core::{FrameRate, VideoFormat};
 pub use rl_media::{
     self as media, CaptureDevice, CaptureMode, CaptureSpec, Destination, Driver, LiveStatus, MediaInfo,
     MediaKind, Phase, Signal, Status,
 };
 pub use sender::{Sending, SendingStatus};
+pub use sound::SpeakerStatus;

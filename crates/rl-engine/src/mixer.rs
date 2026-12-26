@@ -1,11 +1,14 @@
 //! Une réal : aperçu, programme, transition, incrustations et fondu au noir.
 use crate::input::{Input, add_scene, find, placed, scene};
+use crate::model::Strip;
 use crate::model::{InputId, OVERLAYS, OverlayConfig, TransitionConfig};
+use crate::sound::Master;
 use crate::transition::Transition;
+use rl_audio::Level;
 use rl_core::VideoFormat;
 use rl_gpu::{Compositor, Draw, Fill, Rect, Target};
 use rl_media::Player;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Un stinger qui n'a rien montré après ce délai est abandonné.
 const STINGER_TIMEOUT: f32 = 1.0;
@@ -31,6 +34,7 @@ pub enum Mix {
     FadeToBlack(bool),
     SetOverlay(usize, OverlayConfig),
     Overlay(usize, bool),
+    SetMaster(Strip),
 }
 
 /// État d'une réal à une image donnée.
@@ -47,6 +51,8 @@ pub struct MixInfo {
     /// Fondu au noir demandé, et son niveau 0..1.
     pub black: (bool, f32),
     pub overlays: [bool; OVERLAYS],
+    /// Niveau du son de ce programme.
+    pub level: Level,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -79,6 +85,7 @@ pub(crate) struct Mixer {
     overlays: [Overlay; OVERLAYS],
     black: bool,
     black_level: f32,
+    pub master: Master,
     targets: Targets,
 }
 
@@ -102,6 +109,7 @@ impl Mixer {
             overlays: Default::default(),
             black: false,
             black_level: 0.0,
+            master: Master::default(),
             targets: Targets::new(comp, size(format, enabled)),
         }
     }
@@ -110,6 +118,7 @@ impl Mixer {
         (self.program, self.preview, self.transition) = (None, None, None);
         self.overlays = Default::default();
         self.config = TransitionConfig::default();
+        self.master.config = Strip::default();
         (self.black, self.black_level) = (false, 0.0);
     }
 
@@ -169,6 +178,7 @@ impl Mixer {
                     std::mem::swap(&mut self.program, &mut self.preview);
                 }
             }
+            Mix::SetMaster(config) => self.master.config = config,
             Mix::SetTransition(config) => self.config = config,
             Mix::TBar(p) => self.t_bar(p, inputs),
             Mix::FadeToBlack(on) => self.black = on,
@@ -283,6 +293,42 @@ impl Mixer {
         ids
     }
 
+    /// 1 en temps normal, 0 une fois le fondu au noir fini : le son suit.
+    pub fn light(&self) -> f32 {
+        1.0 - self.black_level
+    }
+
+    /// Niveau de chaque entrée visible, fondus compris.
+    pub fn sound_levels(&self, inputs: &[Input]) -> HashMap<InputId, f32> {
+        let mut power = HashMap::new();
+        if !self.enabled {
+            return power;
+        }
+        let mut add = |root: Option<InputId>, level: f32| {
+            let mut ids = HashSet::new();
+            root.into_iter().for_each(|id| add_scene(inputs, id, &mut ids));
+            ids.into_iter().for_each(|id| *power.entry(id).or_insert(0.0) += level * level);
+        };
+        match &self.transition {
+            None => add(self.program, 1.0),
+            Some(t) if t.is_stinger() => {
+                add(if stinger_past(inputs, t) { t.to } else { t.from }, 1.0);
+                add(t.config.stinger, 1.0);
+            }
+            Some(t) => {
+                // À puissance égale : pas de creux au milieu du fondu.
+                let angle = t.progress.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+                add(t.from, angle.cos());
+                add(t.to, angle.sin());
+            }
+        }
+        for o in self.overlays.iter().filter(|o| o.level > 0.0) {
+            add(o.config.source, o.level);
+        }
+        power.values_mut().for_each(|p| *p = p.sqrt().min(1.0));
+        power
+    }
+
     pub fn draw<'a>(
         &'a self,
         inputs: &'a [Input],
@@ -345,6 +391,7 @@ impl Mixer {
             transition: self.transition.map(|t| t.progress),
             black: (self.black, self.black_level),
             overlays: self.overlays.map(|o| o.on),
+            level: self.master.level(),
         }
     }
 }
@@ -353,13 +400,21 @@ fn size(format: VideoFormat, enabled: bool) -> (u32, u32) {
     if enabled { (format.width, format.height) } else { (ASLEEP, ASLEEP) }
 }
 
+/// Avancement de la vidéo du stinger, en secondes.
+fn stinger_position(inputs: &[Input], t: &Transition) -> f64 {
+    let status = find(inputs, t.config.stinger).and_then(|i| i.player.as_ref()).map(|p| p.status());
+    status.map_or(0.0, |s| if s.playing || s.ended { s.position } else { 0.0 })
+}
+
+fn stinger_past(inputs: &[Input], t: &Transition) -> bool {
+    stinger_position(inputs, t) * 1000.0 >= t.config.stinger_cut_ms as f64
+}
+
 /// La coupe se fait sous la vidéo, à l'instant choisi.
 fn stinger<'a>(inputs: &'a [Input], t: &Transition, aspect: f32, seconds: f32) -> Vec<Draw<'a>> {
     let video = find(inputs, t.config.stinger);
-    let status = video.and_then(|i| i.player.as_ref()).map(|p| p.status());
-    let position = status.map_or(0.0, |s| if s.playing || s.ended { s.position } else { 0.0 });
-    let past = position * 1000.0 >= t.config.stinger_cut_ms as f64;
-    let mut draws = scene(inputs, if past { t.to } else { t.from }, aspect, seconds);
+    let position = stinger_position(inputs, t);
+    let mut draws = scene(inputs, if stinger_past(inputs, t) { t.to } else { t.from }, aspect, seconds);
     // Avant la première image, la texture montre encore la fin du passage précédent.
     if position > 0.0 {
         draws.extend(video.into_iter().flat_map(|i| placed(i, &i.config.placement, aspect, seconds)));
